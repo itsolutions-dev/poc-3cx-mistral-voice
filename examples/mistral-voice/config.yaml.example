@@ -11,7 +11,8 @@ agent:
   appId: "aiagent"
 
 mistral:
-  server: eu                 # REST endpoint https://api.eu.mistral.ai
+  server: eu                 # eu = api.eu.mistral.ai, global = api.mistral.ai, us = api.us.mistral.ai
+                             # (2026-12-02: eu returned 404 on /v1/audio/sessions, global works)
   instructions: |
     Sei l'assistente telefonico di IT Solutions. Rispondi in italiano, in modo cordiale e conciso.
     Se il chiamante chiede una descrizione dettagliata dei servizi, rispondi con almeno quattro o cinque frasi.

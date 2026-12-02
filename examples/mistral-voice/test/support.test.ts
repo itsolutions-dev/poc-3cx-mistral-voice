@@ -24,6 +24,11 @@ describe('config', () => {
         expect(cfg.bot).toBeUndefined();
     });
 
+    it('accepts the global Mistral endpoint (EU has no /v1/audio/sessions route)', () => {
+        const cfg = parseConfig({ ...minimalConfig, mistral: { ...minimalConfig.mistral, server: 'global' } });
+        expect(cfg.mistral.server).toBe('global');
+    });
+
     it('reports every invalid field with a typed error', () => {
         try {
             parseConfig({ ...minimalConfig, pbxBase: 'not-a-url', mistral: { instructions: '' } });

@@ -24,7 +24,8 @@ export const configSchema = z.object({
     pbxBase: z.url(),
     agent: appSchema,
     mistral: z.object({
-        server: z.enum(['eu', 'us']).default('eu'),
+        // SDK server keys: global = api.mistral.ai, eu = api.eu.mistral.ai, us = api.us.mistral.ai.
+        server: z.enum(['global', 'eu', 'us']).default('eu'),
         instructions: z.string().min(1),
         welcomeMessage: z.string().optional(),
         llmModel: z.string().optional(),
