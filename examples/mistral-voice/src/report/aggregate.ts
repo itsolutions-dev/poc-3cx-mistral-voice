@@ -117,7 +117,8 @@ function concurrencyRun(w: RunWindow, events: readonly MetricEvent[]): Concurren
     const errors = ofType(events, 'call_error');
     const agentErrors = errors.filter((e: CallErrorEvent) => e.side === 'agent' && inRun(e));
     const botErrors = errors.filter((e) => e.side === 'bot' && e.runId === w.runId);
-    const agentEnded = ofType(events, 'call_ended').filter((e: CallEndedEvent) => e.side === 'agent' && inRun(e));
+    // By start time: the agent sees the hangup after the bot has written its end marker.
+    const agentEnded = ofType(events, 'call_ended').filter((e: CallEndedEvent) => e.side === 'agent' && inRun({ ts: e.ts - e.durationMs }));
     const latencies = ofType(events, 'turn_latency');
     const cpu = samples.map((s) => s.cpuPct);
     return {
@@ -183,7 +184,9 @@ function uniqueHosts(items: readonly HostInfoEvent[]): HostInfoEvent[] {
 export function aggregate(events: readonly MetricEvent[]): Report {
     const windows = runWindows(ofType(events, 'run_marker'));
     const latencies = ofType(events, 'turn_latency');
-    const interruptions = ofType(events, 'interruption');
+    // Agent events carry no runId: keep only those inside interruption runs (overlaps in load tests are not trials).
+    const interruptionRuns = windows.filter((w) => w.scenario === 'interruption').map(within);
+    const interruptions = ofType(events, 'interruption').filter((e) => e.side === 'bot' || interruptionRuns.some((inRun) => inRun(e)));
     return {
         sources: { events: events.length, byType: countBy(events, (e) => e.type) },
         concurrency: windows.filter((w) => w.scenario === 'concurrency').map((w) => concurrencyRun(w, events)),

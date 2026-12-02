@@ -18,9 +18,11 @@ const fixture: MetricEvent[] = [
     { type: 'run_marker', ts: 4000, runId: 'r1', phase: 'end', scenario: 'concurrency', calls: 5 },
     // Outside the run window: must be ignored by the per-run stats.
     { type: 'process_sample', ts: 9000, process: 'agent', cpuPct: 500, rssMb: 5000, heapUsedMb: 60, externalMb: 5, eldP50Ms: 10, eldP99Ms: 500, eldMaxMs: 500, activeCalls: 3 },
+    { type: 'run_marker', ts: 4900, runId: 'r2', phase: 'start', scenario: 'interruption', calls: 1 },
     { type: 'interruption', ts: 5000, side: 'bot', callId: 'b3', runId: 'r2', bargeInAt: 0, agentSilentAt: 300, timeToSilenceMs: 300 },
     { type: 'interruption', ts: 5100, side: 'bot', callId: 'b3', runId: 'r2', bargeInAt: 0, agentSilentAt: null, timeToSilenceMs: null },
     { type: 'interruption', ts: 5200, side: 'agent', callId: 'a3', bargeInAt: 100, agentSilentAt: 350, timeToSilenceMs: 250, stateChangeAt: 280 },
+    { type: 'run_marker', ts: 5300, runId: 'r2', phase: 'end', scenario: 'interruption', calls: 1 },
     { type: 'availability_probe', ts: 6000, ok: true, server: 'eu', initMs: 300, connectMs: 500, agentReadyMs: 900, serverHost: 'media.eu' },
     { type: 'availability_probe', ts: 7000, ok: false, server: 'eu', errorStage: 'init', errorCode: 'HTTPClientError', errorMessage: 'boom' },
     { type: 'bench_result', ts: 8000, calls: 5, durationSec: 30, cpuPctAvg: 3, cpuPctMax: 4, rssMbMax: 90, eldP99MsMax: 11, pacingLateP99Ms: 2 },
@@ -50,6 +52,30 @@ describe('report', () => {
         expect(run?.outputOverflows).toBe(1);
         expect(run?.latencyBot).toEqual({ n: 2, p50: 800, p95: 1200, max: 1200 });
         expect(run?.latencyAgent.n).toBe(1);
+    });
+
+    it('assigns agent calls to the run in which they started, also if they end after the bot end marker', () => {
+        const events: MetricEvent[] = [
+            ...fixture,
+            // Started at 3500 (inside r1), ended at 4300, after the bot's end marker at 4000.
+            { type: 'call_ended', ts: 4300, side: 'agent', callId: 'a2', reason: 'caller_hangup', durationMs: 800, outputOverflows: 2, inputFramesDropped: 7 },
+            // Started at 4500, after r1: belongs to no concurrency run.
+            { type: 'call_ended', ts: 4600, side: 'agent', callId: 'a4', reason: 'caller_hangup', durationMs: 100, outputOverflows: 50 },
+        ];
+        const run = aggregate(events).concurrency[0];
+        expect(run?.outputOverflows).toBe(3);
+        expect(run?.inputFramesDropped).toBe(7);
+    });
+
+    it('counts agent-side interruptions only inside interruption runs', () => {
+        const events: MetricEvent[] = [
+            ...fixture,
+            // During the concurrency run r1: an overlap, not a barge-in trial.
+            { type: 'interruption', ts: 3000, side: 'agent', callId: 'a1', bargeInAt: 0, agentSilentAt: 10, timeToSilenceMs: 10, stateChangeAt: 5 },
+        ];
+        const agent = aggregate(events).interruptions.find((i) => i.side === 'agent');
+        expect(agent).toMatchObject({ trials: 1, stopped: 1 });
+        expect(agent?.timeToSilence.p50).toBe(250);
     });
 
     it('summarises interruptions, availability and bench', () => {
