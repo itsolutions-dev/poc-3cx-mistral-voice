@@ -33,14 +33,6 @@ export function int16ToBuffer(samples: Int16Array): Buffer {
     return Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength);
 }
 
-/** True when every sample is exactly zero (the LiveKit mixer emits such frames when the agent is silent). */
-export function isDigitalSilence(samples: Int16Array): boolean {
-    for (let i = 0; i < samples.length; i++) {
-        if (samples[i] !== 0) return false;
-    }
-    return true;
-}
-
 /** RMS level in dBFS; returns -Infinity for an empty or all-zero frame. */
 export function rmsDbfs(samples: Int16Array): number {
     if (samples.length === 0) return Number.NEGATIVE_INFINITY;

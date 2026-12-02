@@ -28,7 +28,8 @@ mistral:
 bridge:
   maxConcurrentCalls: 25
   maxOutputBufferMs: 500     # writer buffer cap before forcing a clear (counted as overflow)
-  dropDigitalSilence: true   # the 3CX writer already produces its own silence
+  outputSilenceDbfs: -45     # agent frames below this RMS level are silence (Mistral sends low-level noise, not zeros)
+  dropSilentFrames: true     # drop them after agentSilenceGapMs: the 3CX writer produces its own silence
   postInterruptMuteMs: 0     # >0: drop agent audio after a barge-in until the agent speaks again
   maxInputBacklogMs: 200     # caller audio kept until Mistral starts reading it
   interruptionWindowMs: 3000

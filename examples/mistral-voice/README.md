@@ -23,8 +23,12 @@ Caller ── 3CX ── Programmable Extension (agent) ── this bridge ─�
   WebRTC (`@livekit/rtc-node`, a native module), `session.close()` always runs in `finally`.
 - Caller audio is read continuously into a 200 ms bounded queue and upsampled x6. Mistral only starts
   reading once its agent has joined; without the bound that backlog would become a permanent delay.
-- Agent audio arrives in real time, one 20 ms frame every 20 ms, **including all-zero frames when the
-  agent is silent**. Those are dropped (the 3CX `AudioWriter` produces its own silence); the rest is
+- Agent audio arrives in real time, one 20 ms frame every 20 ms, **also while the agent is silent**.
+  Those silent frames are low-level noise, not zeros (first live run: 36 all-zero frames out of ~3950),
+  so a frame counts as audible only at or above `bridge.outputSilenceDbfs` (RMS, default -45 dBFS).
+  Silent frames are dropped once the agent has been silent for `agentSilenceGapMs` (the 3CX
+  `AudioWriter` produces its own silence; shorter pauses inside an utterance are kept). The agent's
+  `call_ended` event records the level distribution (`outLevelHistDbfs`) to check the threshold. The rest is
   downsampled ÷6 and written to the `AudioWriter`.
 - Interruptions are detected by Mistral (`turn.allowInterruptions`). There is no "interrupted" event:
   the bridge clears the 3CX buffer when the agent leaves `speaking` while the caller is talking.

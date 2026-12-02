@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { PcmFramer } from '../src/audio/framer.ts';
-import { bytesToInt16, isDigitalSilence, rmsDbfs } from '../src/audio/pcm.ts';
+import { bytesToInt16, rmsDbfs } from '../src/audio/pcm.ts';
+import { LevelHistogram } from '../src/metrics/level-histogram.ts';
 import { DEFAULT_DESIGN, Downsampler6x, Upsampler6x, designLowPass } from '../src/audio/resampler.ts';
 import { EnergyVad } from '../src/audio/vad.ts';
 import type { VadTransition } from '../src/audio/vad.ts';
@@ -109,11 +110,17 @@ describe('pcm helpers', () => {
         expect([...bytesToInt16(raw.subarray(1))]).toEqual([0x1234, -1]);
     });
 
-    it('detects digital silence and computes dBFS', () => {
-        expect(isDigitalSilence(new Int16Array(10))).toBe(true);
-        expect(isDigitalSilence(Int16Array.from([0, 1]))).toBe(false);
+    it('computes dBFS', () => {
         expect(rmsDbfs(new Int16Array(10))).toBe(Number.NEGATIVE_INFINITY);
         expect(rmsDbfs(Int16Array.from({ length: 100 }, () => 32767))).toBeCloseTo(0, 1);
+    });
+});
+
+describe('LevelHistogram', () => {
+    it('counts frames in 5 dB bins keyed by lower edge, all-zero frames apart', () => {
+        const h = new LevelHistogram();
+        for (const db of [Number.NEGATIVE_INFINITY, -72.3, -70, -3, 0.5, -130]) h.add(db);
+        expect(h.toJSON()).toEqual({ zero: 1, '-100': 1, '-75': 1, '-70': 1, '-5': 2 });
     });
 });
 

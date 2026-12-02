@@ -43,8 +43,13 @@ export const configSchema = z.object({
         maxConcurrentCalls: z.number().int().positive().default(25),
         /** Writer buffer cap; above it the buffer is cleared before writing (counted as overflow). */
         maxOutputBufferMs: z.number().int().positive().default(500),
-        /** Drop all-zero frames from the LiveKit mixer: the 3CX writer generates its own silence. */
-        dropDigitalSilence: z.boolean().default(true),
+        /**
+         * Agent frames below this RMS level count as silence. The Mistral mixer does not send
+         * all-zero frames while the agent is silent but low-level noise, so "non-zero" is not "speaking".
+         */
+        outputSilenceDbfs: z.number().max(0).default(-45),
+        /** Drop silent agent frames (after `agentSilenceGapMs` of silence): the 3CX writer generates its own silence. */
+        dropSilentFrames: z.boolean().default(true),
         /** After a detected interruption, drop agent audio for this long unless the agent starts speaking again. 0 disables. */
         postInterruptMuteMs: z.number().int().min(0).default(0),
         /** Caller audio kept while Mistral is not consuming it yet (before the agent joins). Older audio is dropped. */

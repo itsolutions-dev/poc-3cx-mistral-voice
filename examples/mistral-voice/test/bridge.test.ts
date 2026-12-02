@@ -5,6 +5,7 @@ import { TcxAudioInterface } from '../src/bridge/tcx-audio-interface.ts';
 import type { PcmSink, PcmSource } from '../src/bridge/tcx-audio-interface.ts';
 import { buildInitRequest, serverHost } from '../src/bridge/mistral-session.ts';
 import { MemoryRecorder } from '../src/metrics/recorder.ts';
+import { ProbeAudioInterface } from '../src/probe/availability.ts';
 
 const LOUD = Int16Array.from({ length: TCX_FRAME_SAMPLES }, (_, i) => (i % 2 === 0 ? 8000 : -8000));
 const QUIET = new Int16Array(TCX_FRAME_SAMPLES);
@@ -108,15 +109,21 @@ function source(chunks: Uint8Array[]): PcmSource {
     };
 }
 
-function makeInterface(sink: FakeSink, chunks: Uint8Array[] = [], opts: Partial<{ postInterruptMuteMs: number; maxOutputBufferMs: number; maxInputBacklogMs: number }> = {}) {
+function makeInterface(
+    sink: FakeSink,
+    chunks: Uint8Array[] = [],
+    opts: Partial<{ postInterruptMuteMs: number; maxOutputBufferMs: number; maxInputBacklogMs: number; meter: AgentCallMeter }> = {},
+) {
     let now = 0;
     const clock = { now: () => now };
     const audio = new TcxAudioInterface({
         openInput: () => Promise.resolve(source(chunks)),
         sink,
-        meter: meter(new MemoryRecorder()),
+        meter: opts.meter ?? meter(new MemoryRecorder()),
         clock,
-        dropDigitalSilence: true,
+        dropSilentFrames: true,
+        outputSilenceDbfs: -45,
+        silenceHangoverMs: 400,
         maxOutputBufferMs: opts.maxOutputBufferMs ?? 500,
         postInterruptMuteMs: opts.postInterruptMuteMs ?? 0,
         maxInputBacklogMs: opts.maxInputBacklogMs ?? 200,
@@ -126,16 +133,61 @@ function makeInterface(sink: FakeSink, chunks: Uint8Array[] = [], opts: Partial<
 
 const speech48 = new Uint8Array(Int16Array.from({ length: AGENT_FRAME_SAMPLES }, (_, i) => Math.round(Math.sin(i / 10) * 5000)).buffer);
 const silence48 = new Uint8Array(new Int16Array(AGENT_FRAME_SAMPLES).buffer);
+/** ±10 LSB, about -70 dBFS: the Mistral mixer sends this kind of frame, not zeros, while the agent is silent. */
+const noise48 = new Uint8Array(Int16Array.from({ length: AGENT_FRAME_SAMPLES }, (_, i) => (i % 2 === 0 ? 10 : -10)).buffer);
 
 describe('TcxAudioInterface', () => {
-    it('downsamples audible frames to 20 ms at 8 kHz and drops digital silence', async () => {
+    it('downsamples audible frames to 20 ms at 8 kHz and drops silence after the hangover', async () => {
         const sink = new FakeSink();
-        const { audio } = makeInterface(sink);
+        const { audio, setNow } = makeInterface(sink);
         await audio.outputAudio(speech48);
+        setNow(500);
         await audio.outputAudio(silence48);
+        setNow(520);
         await audio.outputAudio(speech48);
         expect(sink.writes.map((w) => w.length)).toEqual([TCX_FRAME_SAMPLES * 2, TCX_FRAME_SAMPLES * 2]);
         expect(audio.audioStats).toMatchObject({ framesOut: 2, framesDroppedSilent: 1 });
+    });
+
+    it('treats low-level noise below the threshold as silence and records output levels', async () => {
+        const sink = new FakeSink();
+        const { audio, setNow } = makeInterface(sink);
+        await audio.outputAudio(speech48);
+        setNow(500);
+        await audio.outputAudio(noise48);
+        setNow(520);
+        await audio.outputAudio(noise48);
+        expect(audio.audioStats).toMatchObject({ framesOut: 1, framesDroppedSilent: 2 });
+        expect(audio.outputLevels).toEqual({ '-20': 1, '-75': 2 });
+    });
+
+    it('keeps quiet frames inside an utterance (within the hangover)', async () => {
+        const sink = new FakeSink();
+        const { audio, setNow } = makeInterface(sink);
+        await audio.outputAudio(speech48);
+        setNow(20);
+        await audio.outputAudio(noise48);
+        setNow(40);
+        await audio.outputAudio(speech48);
+        expect(audio.audioStats).toMatchObject({ framesOut: 3, framesDroppedSilent: 0 });
+    });
+
+    it('does not take mixer noise for the start of the answer', async () => {
+        const recorder = new MemoryRecorder();
+        const m = meter(recorder);
+        const { audio, setNow } = makeInterface(new FakeSink(), [], { meter: m });
+        caller(m, 0, 400, LOUD);
+        caller(m, 400, 600, QUIET); // speech_end after the 100 ms hangover
+        for (let t = 620; t <= 1000; t += 20) {
+            setNow(t);
+            await audio.outputAudio(noise48);
+        }
+        expect(recorder.events.filter((e) => e.type === 'turn_latency')).toHaveLength(0);
+        setNow(1020);
+        await audio.outputAudio(speech48);
+        const latency = recorder.events.filter((e) => e.type === 'turn_latency');
+        expect(latency).toHaveLength(1);
+        expect(latency[0]).toMatchObject({ t1: 1020 });
     });
 
     it('clears the 3CX buffer when it exceeds the cap', async () => {
@@ -193,7 +245,9 @@ describe('TcxAudioInterface', () => {
             sink: new FakeSink(),
             meter: meter(new MemoryRecorder()),
             clock: { now: () => now++ },
-            dropDigitalSilence: true,
+            dropSilentFrames: true,
+            outputSilenceDbfs: -45,
+            silenceHangoverMs: 400,
             maxOutputBufferMs: 500,
             postInterruptMuteMs: 0,
             maxInputBacklogMs: 200,
@@ -203,6 +257,19 @@ describe('TcxAudioInterface', () => {
         const next = it.next();
         await audio.stop().catch(() => undefined);
         await expect(next).resolves.toMatchObject({ done: true });
+    });
+});
+
+describe('ProbeAudioInterface', () => {
+    it('ignores mixer noise and resolves on the first frame above the threshold', async () => {
+        let now = 0;
+        const probe = new ProbeAudioInterface({ now: () => now }, -45);
+        await probe.outputAudio(noise48);
+        now = 20;
+        await probe.outputAudio(silence48);
+        now = 40;
+        await probe.outputAudio(speech48);
+        await expect(probe.firstAudio).resolves.toBe(40);
     });
 });
 

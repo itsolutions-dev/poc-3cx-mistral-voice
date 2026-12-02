@@ -19,6 +19,8 @@ describe('config', () => {
         expect(cfg.mistral.server).toBe('eu');
         expect(cfg.mistral.stt.language).toBe('it');
         expect(cfg.bridge.maxConcurrentCalls).toBe(25);
+        expect(cfg.bridge.outputSilenceDbfs).toBe(-45);
+        expect(cfg.bridge.dropSilentFrames).toBe(true);
         expect(cfg.vad.hangoverMs).toBe(300);
         expect(cfg.probe.welcomeMessage).toBe('Pronto.');
         expect(cfg.bot).toBeUndefined();

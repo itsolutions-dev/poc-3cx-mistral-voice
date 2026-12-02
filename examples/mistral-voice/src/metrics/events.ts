@@ -79,6 +79,8 @@ export interface CallEndedEvent {
     framesDroppedGate?: number;
     /** Agent side only: largest gap between two agent output frames while the agent was speaking. */
     outFrameGapMaxMs?: number;
+    /** Agent side only: agent frame levels, 5 dB bins keyed by lower edge ("zero" = all-zero frames). */
+    outLevelHistDbfs?: Record<string, number>;
     /** Agent side only: output buffer overflows (writer buffer above the configured cap). */
     outputOverflows?: number;
     /** Agent side only: caller frames dropped because the provider was not consuming (mostly before the agent joined). */

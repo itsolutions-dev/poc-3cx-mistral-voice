@@ -1,8 +1,9 @@
 import type { AudioInterface } from '@mistralai/mistralai/extra/voice-agents/index.js';
 import { PcmFramer } from '../audio/framer.ts';
-import { FRAME_MS, TCX_FRAME_SAMPLES, bytesToInt16, int16ToBuffer, int16ToBytes, isDigitalSilence } from '../audio/pcm.ts';
+import { FRAME_MS, TCX_FRAME_SAMPLES, bytesToInt16, int16ToBuffer, int16ToBytes, rmsDbfs } from '../audio/pcm.ts';
 import { Downsampler6x, Upsampler6x } from '../audio/resampler.ts';
 import type { Clock } from '../metrics/clock.ts';
+import { LevelHistogram } from '../metrics/level-histogram.ts';
 import type { AgentCallMeter } from './agent-call-meter.ts';
 
 /** Subset of the 3CX SDK AudioWriter used by the bridge (eases testing). */
@@ -22,7 +23,12 @@ export interface TcxAudioInterfaceOptions {
     sink: PcmSink;
     meter: AgentCallMeter;
     clock: Clock;
-    dropDigitalSilence: boolean;
+    /** Drop silent agent frames once the agent has been silent for `silenceHangoverMs`. */
+    dropSilentFrames: boolean;
+    /** Agent frames below this RMS level are silence (the mixer sends low-level noise, not zeros). */
+    outputSilenceDbfs: number;
+    /** Silent frames this soon after an audible one are pauses inside an utterance and are kept. */
+    silenceHangoverMs: number;
     maxOutputBufferMs: number;
     postInterruptMuteMs: number;
     /** Caller audio kept while the provider is not consuming (e.g. before the agent joins). */
@@ -48,8 +54,10 @@ const TCX_BYTES_PER_MS = 16;
  *         drains it, upsampling x6 to 48 kHz. The SDK only starts pulling once
  *         the agent has joined: without the bound, the audio received before
  *         would become a permanent delay for the whole call.
- * Output: Mistral mixer (48 kHz, one 20 ms frame every 20 ms, zeros when silent)
- *         -> drop zeros -> /6 -> 3CX AudioWriter (which paces and fills silence itself).
+ * Output: Mistral mixer (48 kHz, one 20 ms frame every 20 ms, low-level noise
+ *         rather than zeros when the agent is silent) -> frames below
+ *         `outputSilenceDbfs` count as silence and are dropped after the hangover
+ *         -> /6 -> 3CX AudioWriter (which paces and fills silence itself).
  */
 export class TcxAudioInterface implements AudioInterface {
     private readonly opts: TcxAudioInterfaceOptions;
@@ -65,6 +73,8 @@ export class TcxAudioInterface implements AudioInterface {
     private stopped = false;
     private downIdle = true;
     private muteUntil = 0;
+    private lastAudibleAt: number | null = null;
+    private readonly levels = new LevelHistogram();
     private readonly stats: AudioStats = { framesOut: 0, framesDroppedSilent: 0, framesDroppedGate: 0, outputOverflows: 0, inputFramesDropped: 0 };
 
     constructor(opts: TcxAudioInterfaceOptions) {
@@ -74,6 +84,11 @@ export class TcxAudioInterface implements AudioInterface {
 
     get audioStats(): Readonly<AudioStats> {
         return this.stats;
+    }
+
+    /** Distribution of agent frame levels (dBFS, 5 dB bins), to check `outputSilenceDbfs`. */
+    get outputLevels(): Record<string, number> {
+        return this.levels.toJSON();
     }
 
     async start(): Promise<void> {
@@ -102,10 +117,14 @@ export class TcxAudioInterface implements AudioInterface {
     outputAudio(audio: Uint8Array): Promise<void> {
         const now = this.opts.clock.now();
         const samples = bytesToInt16(audio);
-        const audible = !isDigitalSilence(samples);
+        const level = rmsDbfs(samples);
+        this.levels.add(level);
+        const audible = level >= this.opts.outputSilenceDbfs;
         this.opts.meter.onOutputFrame(now, audible);
+        if (audible) this.lastAudibleAt = now;
 
-        if (!audible && this.opts.dropDigitalSilence) {
+        const inPause = this.lastAudibleAt !== null && now - this.lastAudibleAt < this.opts.silenceHangoverMs;
+        if (!audible && !inPause && this.opts.dropSilentFrames) {
             this.stats.framesDroppedSilent++;
             if (!this.downIdle) {
                 // Avoid filtering the next utterance with stale history.

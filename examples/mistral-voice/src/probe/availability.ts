@@ -1,6 +1,6 @@
 import type { Mistral } from '@mistralai/mistralai';
 import type { AudioInterface, VoiceAgentSession } from '@mistralai/mistralai/extra/voice-agents/index.js';
-import { AGENT_FRAME_SAMPLES, FRAME_MS, bytesToInt16, int16ToBytes, isDigitalSilence } from '../audio/pcm.ts';
+import { AGENT_FRAME_SAMPLES, FRAME_MS, bytesToInt16, int16ToBytes, rmsDbfs } from '../audio/pcm.ts';
 import { errorCode, errorMessage } from '../errors.ts';
 import type { Clock } from '../metrics/clock.ts';
 import type { AvailabilityProbeEvent } from '../metrics/events.ts';
@@ -9,16 +9,19 @@ import type { MistralServer, SessionSettings } from '../bridge/mistral-session.t
 
 /**
  * Audio interface for the probe: sends paced digital silence and resolves
- * `firstAudio` on the first non-silent agent frame (the welcome message).
+ * `firstAudio` on the first agent frame at or above `silenceDbfs` (the welcome
+ * message): the mixer sends low-level noise, not zeros, before the agent speaks.
  */
 export class ProbeAudioInterface implements AudioInterface {
     private stopped = false;
     private resolveFirst: ((at: number) => void) | null = null;
     readonly firstAudio: Promise<number>;
     private readonly clock: Clock;
+    private readonly silenceDbfs: number;
 
-    constructor(clock: Clock) {
+    constructor(clock: Clock, silenceDbfs: number) {
         this.clock = clock;
+        this.silenceDbfs = silenceDbfs;
         this.firstAudio = new Promise((resolve) => {
             this.resolveFirst = resolve;
         });
@@ -37,7 +40,7 @@ export class ProbeAudioInterface implements AudioInterface {
     }
 
     outputAudio(audio: Uint8Array): Promise<void> {
-        if (this.resolveFirst !== null && !isDigitalSilence(bytesToInt16(audio))) {
+        if (this.resolveFirst !== null && rmsDbfs(bytesToInt16(audio)) >= this.silenceDbfs) {
             this.resolveFirst(this.clock.now());
             this.resolveFirst = null;
         }
@@ -55,6 +58,8 @@ export interface ProbeDeps {
     server: MistralServer;
     settings: SessionSettings;
     agentReadyTimeoutMs: number;
+    /** First agent frame at or above this level counts as the agent being ready. */
+    outputSilenceDbfs: number;
     clock: Clock;
 }
 
@@ -65,7 +70,7 @@ export interface ProbeDeps {
 export async function runProbe(deps: ProbeDeps): Promise<AvailabilityProbeEvent> {
     const { clock } = deps;
     const base = { type: 'availability_probe' as const, server: deps.server };
-    const audio = new ProbeAudioInterface(clock);
+    const audio = new ProbeAudioInterface(clock, deps.outputSilenceDbfs);
     const t0 = clock.now();
     let session: VoiceAgentSession;
     try {

@@ -56,7 +56,9 @@ export async function runAgentCall(deps: AgentCallDeps): Promise<void> {
         sink: participant.getAudioWriter(),
         meter,
         clock,
-        dropDigitalSilence: deps.bridge.dropDigitalSilence,
+        dropSilentFrames: deps.bridge.dropSilentFrames,
+        outputSilenceDbfs: deps.bridge.outputSilenceDbfs,
+        silenceHangoverMs: deps.bridge.agentSilenceGapMs,
         maxOutputBufferMs: deps.bridge.maxOutputBufferMs,
         postInterruptMuteMs: deps.bridge.postInterruptMuteMs,
         maxInputBacklogMs: deps.bridge.maxInputBacklogMs,
@@ -131,6 +133,7 @@ export async function runAgentCall(deps: AgentCallDeps): Promise<void> {
             outputOverflows: stats.outputOverflows,
             inputFramesDropped: stats.inputFramesDropped,
             outFrameGapMaxMs: meter.outFrameGapMaxMs,
+            outLevelHistDbfs: audio.outputLevels,
         });
         log.info({ reason: endReason }, 'call ended');
     }

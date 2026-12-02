@@ -58,6 +58,7 @@ async function main(): Promise<void> {
             server: config.mistral.server,
             settings,
             agentReadyTimeoutMs: config.probe.agentReadyTimeoutMs,
+            outputSilenceDbfs: config.bridge.outputSilenceDbfs,
             clock: systemClock,
         });
         recorder.record(result);
