@@ -24,6 +24,8 @@ interface PendingInterruption {
  * audio, any rate) and provider state changes.
  *
  * - Latency: end of caller speech (VAD) -> first non-silent agent frame handed to 3CX.
+ *   "Audible" output frames are those the bridge delivers to 3CX: frames muted by the
+ *   bridge do not count, so the measurement reflects what the caller can hear.
  * - Interruption: caller speech start while the agent is audible -> end of the
  *   last agent frame before a gap of `agentSilenceGapMs`.
  * - Pacing: largest gap between two consecutive output frames from the provider mixer.
@@ -56,18 +58,22 @@ export class AgentCallMeter {
         return Math.round(this.maxGapMs * 100) / 100;
     }
 
-    onInboundFrame(frame: Int16Array, frameEndAt: number): void {
+    /** Returns true when this frame starts a barge-in (caller speech while the agent is audible). */
+    onInboundFrame(frame: Int16Array, frameEndAt: number): boolean {
         const transition = this.vad.push(frame, frameEndAt);
+        let bargeIn = false;
         if (transition?.kind === 'speech_start') {
             // The caller talks again: any pending end-of-turn is no longer the last one.
             this.pendingT0 = null;
             if (this.pending === null && this.isAgentAudible(transition.at)) {
                 this.pending = { bargeInAt: transition.at, stateChangeAt: null };
+                bargeIn = true;
             }
         } else if (transition?.kind === 'speech_end') {
             this.pendingT0 = transition.at;
         }
         this.resolveInterruption(frameEndAt);
+        return bargeIn;
     }
 
     onOutputFrame(at: number, audible: boolean): void {

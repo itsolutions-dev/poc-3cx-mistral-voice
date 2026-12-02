@@ -21,6 +21,7 @@ describe('config', () => {
         expect(cfg.bridge.maxConcurrentCalls).toBe(25);
         expect(cfg.bridge.outputSilenceDbfs).toBe(-45);
         expect(cfg.bridge.dropSilentFrames).toBe(true);
+        expect(cfg.bridge.localBargeInMuteMs).toBe(0);
         expect(cfg.vad.hangoverMs).toBe(300);
         expect(cfg.probe.welcomeMessage).toBe('Pronto.');
         expect(cfg.bot).toBeUndefined();

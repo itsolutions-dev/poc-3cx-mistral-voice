@@ -31,6 +31,12 @@ export interface TcxAudioInterfaceOptions {
     silenceHangoverMs: number;
     maxOutputBufferMs: number;
     postInterruptMuteMs: number;
+    /**
+     * >0: when the local VAD hears the caller over the agent, clear the 3CX buffer at once and mute
+     * the agent for up to this long, without waiting for the provider (~1.3 s). The mute ends earlier
+     * when the provider starts a new answer (`unmute()`). 0 disables it.
+     */
+    localBargeInMuteMs: number;
     /** Caller audio kept while the provider is not consuming (e.g. before the agent joins). */
     maxInputBacklogMs: number;
 }
@@ -41,6 +47,8 @@ export interface AudioStats {
     framesDroppedGate: number;
     outputOverflows: number;
     inputFramesDropped: number;
+    /** Barge-ins handled locally (only with `localBargeInMuteMs` > 0). */
+    localBargeIns: number;
 }
 
 /** 8 kHz, 16-bit mono = 16 bytes per millisecond. */
@@ -75,7 +83,7 @@ export class TcxAudioInterface implements AudioInterface {
     private muteUntil = 0;
     private lastAudibleAt: number | null = null;
     private readonly levels = new LevelHistogram();
-    private readonly stats: AudioStats = { framesOut: 0, framesDroppedSilent: 0, framesDroppedGate: 0, outputOverflows: 0, inputFramesDropped: 0 };
+    private readonly stats: AudioStats = { framesOut: 0, framesDroppedSilent: 0, framesDroppedGate: 0, outputOverflows: 0, inputFramesDropped: 0, localBargeIns: 0 };
 
     constructor(opts: TcxAudioInterfaceOptions) {
         this.opts = opts;
@@ -120,21 +128,20 @@ export class TcxAudioInterface implements AudioInterface {
         const level = rmsDbfs(samples);
         this.levels.add(level);
         const audible = level >= this.opts.outputSilenceDbfs;
-        this.opts.meter.onOutputFrame(now, audible);
+        const muted = now < this.muteUntil;
+        // The meter sees what reaches 3CX: a muted frame is silence for the caller.
+        this.opts.meter.onOutputFrame(now, audible && !muted);
         if (audible) this.lastAudibleAt = now;
 
         const inPause = this.lastAudibleAt !== null && now - this.lastAudibleAt < this.opts.silenceHangoverMs;
         if (!audible && !inPause && this.opts.dropSilentFrames) {
             this.stats.framesDroppedSilent++;
-            if (!this.downIdle) {
-                // Avoid filtering the next utterance with stale history.
-                this.down.reset();
-                this.downIdle = true;
-            }
+            this.resetDownsampler();
             return Promise.resolve();
         }
-        if (now < this.muteUntil) {
+        if (muted) {
             this.stats.framesDroppedGate++;
+            this.resetDownsampler();
             return Promise.resolve();
         }
         this.downIdle = false;
@@ -152,7 +159,7 @@ export class TcxAudioInterface implements AudioInterface {
     /** Barge-in: drop what is queued for the caller and optionally mute for a while. */
     interrupt(at: number): void {
         this.opts.sink.clear();
-        if (this.opts.postInterruptMuteMs > 0) this.muteUntil = at + this.opts.postInterruptMuteMs;
+        if (this.opts.postInterruptMuteMs > 0) this.muteUntil = Math.max(this.muteUntil, at + this.opts.postInterruptMuteMs);
     }
 
     /** The agent started a new utterance: lift any post-interruption mute. */
@@ -179,7 +186,12 @@ export class TcxAudioInterface implements AudioInterface {
                 const bytes = typeof chunk === 'string' ? Buffer.from(chunk, 'binary') : chunk;
                 for (const frame of this.framer.push(bytes)) {
                     // Timestamped on arrival, independently of when the provider consumes it.
-                    this.opts.meter.onInboundFrame(frame, this.opts.clock.now());
+                    const now = this.opts.clock.now();
+                    if (this.opts.meter.onInboundFrame(frame, now) && this.opts.localBargeInMuteMs > 0) {
+                        this.stats.localBargeIns++;
+                        this.opts.sink.clear();
+                        this.muteUntil = Math.max(this.muteUntil, now + this.opts.localBargeInMuteMs);
+                    }
                     this.queue.push(frame);
                     if (this.queue.length > this.maxQueuedFrames) {
                         this.queue.shift();
@@ -195,6 +207,13 @@ export class TcxAudioInterface implements AudioInterface {
             this.inputEnded = true;
             this.notify();
         }
+    }
+
+    /** Avoid filtering the next utterance with stale history. */
+    private resetDownsampler(): void {
+        if (this.downIdle) return;
+        this.down.reset();
+        this.downIdle = true;
     }
 
     private notify(): void {

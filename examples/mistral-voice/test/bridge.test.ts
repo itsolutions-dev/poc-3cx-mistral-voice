@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AGENT_FRAME_SAMPLES, TCX_FRAME_SAMPLES } from '../src/audio/pcm.ts';
+import { AGENT_FRAME_SAMPLES, TCX_FRAME_SAMPLES, int16ToBuffer } from '../src/audio/pcm.ts';
 import { AgentCallMeter } from '../src/bridge/agent-call-meter.ts';
 import { TcxAudioInterface } from '../src/bridge/tcx-audio-interface.ts';
 import type { PcmSink, PcmSource } from '../src/bridge/tcx-audio-interface.ts';
@@ -75,6 +75,21 @@ describe('AgentCallMeter', () => {
         expect(ev[0]?.timeToSilenceMs).toBeNull();
     });
 
+    it('tells the caller of onInboundFrame when a barge-in starts', () => {
+        const m = meter(new MemoryRecorder());
+        agent(m, 0, 2000, true);
+        const flags = [1520, 1540, 1560, 1580].map((t) => m.onInboundFrame(LOUD, t));
+        expect(flags).toEqual([false, true, false, false]); // minSpeechMs 40 = 2 frames
+    });
+
+    it('does not report a barge-in when the caller starts talking while the agent is silent', () => {
+        const m = meter(new MemoryRecorder());
+        agent(m, 0, 500, true);
+        agent(m, 500, 1500, false);
+        const flags = [1520, 1540, 1560].map((t) => m.onInboundFrame(LOUD, t));
+        expect(flags).toEqual([false, false, false]);
+    });
+
     it('tracks the largest gap between output frames', () => {
         const m = meter(new MemoryRecorder());
         m.onOutputFrame(0, false);
@@ -112,7 +127,7 @@ function source(chunks: Uint8Array[]): PcmSource {
 function makeInterface(
     sink: FakeSink,
     chunks: Uint8Array[] = [],
-    opts: Partial<{ postInterruptMuteMs: number; maxOutputBufferMs: number; maxInputBacklogMs: number; meter: AgentCallMeter }> = {},
+    opts: Partial<{ postInterruptMuteMs: number; localBargeInMuteMs: number; maxOutputBufferMs: number; maxInputBacklogMs: number; meter: AgentCallMeter }> = {},
 ) {
     let now = 0;
     const clock = { now: () => now };
@@ -126,6 +141,7 @@ function makeInterface(
         silenceHangoverMs: 400,
         maxOutputBufferMs: opts.maxOutputBufferMs ?? 500,
         postInterruptMuteMs: opts.postInterruptMuteMs ?? 0,
+        localBargeInMuteMs: opts.localBargeInMuteMs ?? 0,
         maxInputBacklogMs: opts.maxInputBacklogMs ?? 200,
     });
     return { audio, setNow: (t: number) => { now = t; } };
@@ -213,6 +229,89 @@ describe('TcxAudioInterface', () => {
         expect(audio.audioStats.framesOut).toBe(1);
     });
 
+    describe('local barge-in (localBargeInMuteMs > 0)', () => {
+        /** Three loud 20 ms caller frames: enough for the VAD (minSpeechMs 40) to declare speech. */
+        const callerSpeech = Buffer.concat([int16ToBuffer(LOUD), int16ToBuffer(LOUD), int16ToBuffer(LOUD)]);
+        const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 5));
+
+        /** Agent audible from 0 to `until`, then the caller barges in at `until`. */
+        async function bargeIn(muteMs: number, until = 0, recorder = new MemoryRecorder()) {
+            const sink = new FakeSink();
+            const m = meter(recorder);
+            const iface = makeInterface(sink, [callerSpeech], { meter: m, localBargeInMuteMs: muteMs });
+            for (let t = 0; t <= until; t += 20) {
+                iface.setNow(t);
+                await iface.audio.outputAudio(speech48);
+            }
+            await iface.audio.start();
+            await tick();
+            return { sink, ...iface };
+        }
+
+        it('clears the 3CX buffer as soon as the local VAD hears the caller over the agent', async () => {
+            const { sink, audio } = await bargeIn(2000);
+            expect(sink.clears).toBe(1);
+            expect(audio.audioStats.localBargeIns).toBe(1);
+        });
+
+        it('mutes the agent until Mistral starts a new answer', async () => {
+            const { audio, setNow } = await bargeIn(2000);
+            setNow(500);
+            await audio.outputAudio(speech48); // Mistral has not reacted yet: still the old answer
+            expect(audio.audioStats).toMatchObject({ framesOut: 1, framesDroppedGate: 1 });
+            audio.unmute(); // agent_state_changed -> speaking
+            await audio.outputAudio(speech48);
+            expect(audio.audioStats.framesOut).toBe(2);
+        });
+
+        it('lifts the mute after localBargeInMuteMs when Mistral does not take it as an interruption', async () => {
+            const { audio, setNow } = await bargeIn(2000);
+            setNow(1990);
+            await audio.outputAudio(speech48);
+            expect(audio.audioStats.framesDroppedGate).toBe(1);
+            setNow(2010);
+            await audio.outputAudio(speech48);
+            expect(audio.audioStats.framesOut).toBe(2);
+        });
+
+        it('is not shortened by a shorter post-interruption mute', async () => {
+            const sink = new FakeSink();
+            const m = meter(new MemoryRecorder());
+            const { audio, setNow } = makeInterface(sink, [callerSpeech], { meter: m, localBargeInMuteMs: 2000, postInterruptMuteMs: 300 });
+            await audio.outputAudio(speech48);
+            await audio.start();
+            await tick();
+            audio.interrupt(1300); // Mistral confirms at 1300: its own mute would end at 1600
+            setNow(1700);
+            await audio.outputAudio(speech48);
+            expect(audio.audioStats.framesDroppedGate).toBe(1);
+        });
+
+        it('does nothing when disabled (0)', async () => {
+            const { sink, audio, setNow } = await bargeIn(0);
+            expect(sink.clears).toBe(0);
+            setNow(500);
+            await audio.outputAudio(speech48);
+            expect(audio.audioStats).toMatchObject({ framesOut: 2, framesDroppedGate: 0, localBargeIns: 0 });
+        });
+
+        it('measures the time to silence on the audio delivered to 3CX, not on the mixer output', async () => {
+            const recorder = new MemoryRecorder();
+            const { audio, setNow } = await bargeIn(2000, 1000, recorder); // caller at 1000, VAD back-dates to 980
+            for (let t = 1020; t <= 2000; t += 20) {
+                setNow(t);
+                await audio.outputAudio(speech48); // the mixer keeps talking, muted by the bridge
+            }
+            for (let t = 2020; t <= 2600; t += 20) {
+                setNow(t);
+                await audio.outputAudio(noise48);
+            }
+            const ev = recorder.ofType('interruption');
+            expect(ev).toHaveLength(1);
+            expect(ev[0]).toMatchObject({ bargeInAt: 980, agentSilentAt: 1000, timeToSilenceMs: 20 });
+        });
+    });
+
     it('turns arbitrary 8 kHz chunks into 20 ms frames at 48 kHz', async () => {
         const pcm = new Uint8Array(new Int16Array(TCX_FRAME_SAMPLES * 2).buffer); // 40 ms
         const { audio } = makeInterface(new FakeSink(), [pcm.subarray(0, 101), pcm.subarray(101, 500), pcm.subarray(500)]);
@@ -250,6 +349,7 @@ describe('TcxAudioInterface', () => {
             silenceHangoverMs: 400,
             maxOutputBufferMs: 500,
             postInterruptMuteMs: 0,
+            localBargeInMuteMs: 0,
             maxInputBacklogMs: 200,
         });
         await audio.start();

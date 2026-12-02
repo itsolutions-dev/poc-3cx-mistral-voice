@@ -85,6 +85,8 @@ export interface CallEndedEvent {
     outputOverflows?: number;
     /** Agent side only: caller frames dropped because the provider was not consuming (mostly before the agent joined). */
     inputFramesDropped?: number;
+    /** Barge-ins on which the bridge muted the agent itself (bridge.localBargeInMuteMs > 0). */
+    localBargeIns?: number;
 }
 
 export interface TurnLatencyEvent {

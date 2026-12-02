@@ -1,4 +1,4 @@
-import type { AvailabilitySummary, ConcurrencyRun, Distribution, InterruptionSummary, Report } from './aggregate.ts';
+import type { AvailabilitySummary, ConcurrencyRun, Distribution, InterruptionRun, InterruptionSummary, Report } from './aggregate.ts';
 
 const DASH = '—';
 
@@ -46,8 +46,13 @@ function interruptionRow(s: InterruptionSummary): string {
     return `| ${label} | ${s.trials} | ${s.stopped} | ${dist(s.timeToSilence)} | ${stateDelay} |`;
 }
 
-function interruptionSection(items: readonly InterruptionSummary[]): string {
-    return `| Punto di misura | Prove | Agente zittito entro la finestra | Tempo fino al silenzio dell'agente | Barge-in → cambio di stato Mistral |\n|---|---|---|---|---|\n${items.map(interruptionRow).join('\n')}\n`;
+function interruptionSection(items: readonly InterruptionSummary[], runs: readonly InterruptionRun[]): string {
+    const total = `| Punto di misura | Prove | Agente zittito entro la finestra | Tempo fino al silenzio dell'agente | Barge-in → cambio di stato Mistral |\n|---|---|---|---|---|\n${items.map(interruptionRow).join('\n')}\n`;
+    if (runs.length === 0) return total;
+    const rows = runs.map((r) =>
+        `| ${r.run.runId} | ${iso(r.run.start)} | ${r.bot.stopped} / ${r.bot.trials} | ${dist(r.bot.timeToSilence)} | ${dist(r.agent.timeToSilence)} | ${dist(r.agent.stateChangeDelay)} | ${r.localBargeIns} |`,
+    ).join('\n');
+    return `${total}\nPer esecuzione (Barge-in gestiti dal ponte > 0 = mitigazione \`bridge.localBargeInMuteMs\` attiva):\n\n| Run | Inizio (UTC) | Bot: zittito / prove | Bot: tempo fino al silenzio | Agente: tempo fino al silenzio | Agente: barge-in → cambio di stato Mistral | Barge-in gestiti dal ponte |\n|---|---|---|---|---|---|---|\n${rows}\n`;
 }
 
 function availabilitySection(a: AvailabilitySummary): string {
@@ -99,7 +104,7 @@ ${concurrencySection(report.concurrency)}
 ${latencySection(report)}
 ## 3. Interruzioni (obiettivo: 20 prove)
 
-${interruptionSection(report.interruptions)}
+${interruptionSection(report.interruptions, report.interruptionRuns)}
 ## 4. Disponibilità delle sessioni vocali sul server configurato
 
 ${availabilitySection(report.availability)}

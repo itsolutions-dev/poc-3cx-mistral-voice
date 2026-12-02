@@ -78,6 +78,23 @@ describe('report', () => {
         expect(agent?.timeToSilence.p50).toBe(250);
     });
 
+    it('breaks interruptions down per run, with the barge-ins handled locally by the bridge', () => {
+        const events: MetricEvent[] = [
+            ...fixture,
+            { type: 'call_ended', ts: 5250, side: 'agent', callId: 'a3', reason: 'caller_hangup', durationMs: 300, localBargeIns: 3 },
+        ];
+        const report = aggregate(events);
+        expect(report.interruptionRuns).toHaveLength(1);
+        const run = report.interruptionRuns[0];
+        expect(run?.run.runId).toBe('r2');
+        expect(run?.bot).toMatchObject({ trials: 2, stopped: 1 });
+        expect(run?.agent).toMatchObject({ trials: 1, stopped: 1 });
+        expect(run?.localBargeIns).toBe(3);
+        const md = renderMarkdown(report, new Date(0), ['a.jsonl']);
+        expect(md).toContain('Barge-in gestiti dal ponte');
+        expect(md).toMatch(/\| r2 \|.*\| 3 \|/);
+    });
+
     it('summarises interruptions, availability and bench', () => {
         const r = aggregate(fixture);
         const bot = r.interruptions.find((i) => i.side === 'bot');

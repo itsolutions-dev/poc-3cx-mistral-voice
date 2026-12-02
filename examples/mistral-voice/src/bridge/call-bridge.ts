@@ -61,6 +61,7 @@ export async function runAgentCall(deps: AgentCallDeps): Promise<void> {
         silenceHangoverMs: deps.bridge.agentSilenceGapMs,
         maxOutputBufferMs: deps.bridge.maxOutputBufferMs,
         postInterruptMuteMs: deps.bridge.postInterruptMuteMs,
+        localBargeInMuteMs: deps.bridge.localBargeInMuteMs,
         maxInputBacklogMs: deps.bridge.maxInputBacklogMs,
     });
 
@@ -132,6 +133,7 @@ export async function runAgentCall(deps: AgentCallDeps): Promise<void> {
             framesDroppedGate: stats.framesDroppedGate,
             outputOverflows: stats.outputOverflows,
             inputFramesDropped: stats.inputFramesDropped,
+            localBargeIns: stats.localBargeIns,
             outFrameGapMaxMs: meter.outFrameGapMaxMs,
             outLevelHistDbfs: audio.outputLevels,
         });

@@ -78,11 +78,20 @@ export interface AvailabilitySummary {
     callConnectMs: Distribution;
 }
 
+export interface InterruptionRun {
+    run: RunWindow;
+    bot: InterruptionSummary;
+    agent: InterruptionSummary;
+    /** Barge-ins on which the bridge muted the agent itself (0 = local barge-in off or never triggered). */
+    localBargeIns: number;
+}
+
 export interface Report {
     sources: { events: number; byType: Map<string, number> };
     concurrency: ConcurrencyRun[];
     latencyOverall: { bot: Distribution; agent: Distribution };
     interruptions: InterruptionSummary[];
+    interruptionRuns: InterruptionRun[];
     availability: AvailabilitySummary;
     bench: BenchResultEvent[];
     hosts: HostInfoEvent[];
@@ -137,6 +146,18 @@ function concurrencyRun(w: RunWindow, events: readonly MetricEvent[]): Concurren
         inputFramesDropped: agentEnded.reduce((acc, e) => acc + (e.inputFramesDropped ?? 0), 0),
         latencyBot: distribution(latencies.filter((l: TurnLatencyEvent) => l.side === 'bot' && l.runId === w.runId).map((l) => l.latencyMs)),
         latencyAgent: distribution(latencies.filter((l) => l.side === 'agent' && inRun(l)).map((l) => l.latencyMs)),
+    };
+}
+
+function interruptionRun(w: RunWindow, interruptions: readonly InterruptionEvent[], events: readonly MetricEvent[]): InterruptionRun {
+    const inRun = within(w);
+    const own = interruptions.filter((e) => (e.side === 'bot' ? e.runId === w.runId : inRun(e)));
+    const agentEnded = ofType(events, 'call_ended').filter((e) => e.side === 'agent' && inRun({ ts: e.ts - e.durationMs }));
+    return {
+        run: w,
+        bot: interruptionSummary('bot', own),
+        agent: interruptionSummary('agent', own),
+        localBargeIns: agentEnded.reduce((acc, e) => acc + (e.localBargeIns ?? 0), 0),
     };
 }
 
@@ -195,6 +216,7 @@ export function aggregate(events: readonly MetricEvent[]): Report {
             agent: distribution(latencies.filter((l) => l.side === 'agent').map((l) => l.latencyMs)),
         },
         interruptions: [interruptionSummary('bot', interruptions), interruptionSummary('agent', interruptions)],
+        interruptionRuns: windows.filter((w) => w.scenario === 'interruption').map((w) => interruptionRun(w, interruptions, events)),
         availability: availability(ofType(events, 'availability_probe'), ofType(events, 'session_ready'), ofType(events, 'call_error')),
         bench: ofType(events, 'bench_result').sort((a, b) => a.calls - b.calls || a.ts - b.ts),
         hosts: uniqueHosts(ofType(events, 'host_info')),

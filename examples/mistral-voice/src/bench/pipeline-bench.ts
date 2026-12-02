@@ -130,6 +130,7 @@ function startCall(clock: Clock, index: number): SimulatedCall {
         silenceHangoverMs: 400,
         maxOutputBufferMs: 500,
         postInterruptMuteMs: 0,
+        localBargeInMuteMs: 0,
         maxInputBacklogMs: 200,
     });
     // Precompute output frames so that signal generation does not count as bridge cost.

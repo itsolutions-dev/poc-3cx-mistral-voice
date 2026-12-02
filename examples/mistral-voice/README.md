@@ -32,6 +32,13 @@ Caller ── 3CX ── Programmable Extension (agent) ── this bridge ─�
   downsampled ÷6 and written to the `AudioWriter`.
 - Interruptions are detected by Mistral (`turn.allowInterruptions`). There is no "interrupted" event:
   the bridge clears the 3CX buffer when the agent leaves `speaking` while the caller is talking.
+  Mistral takes ~1.3 s to react (first measurements). With `bridge.localBargeInMuteMs` > 0 the bridge
+  does not wait: as soon as its own VAD hears the caller over the agent (`vad.minSpeechMs`, 100 ms by
+  default) it clears the 3CX buffer and mutes the agent for up to that long. The mute ends earlier when
+  Mistral starts a new answer. If Mistral does not treat the sound as an interruption (cough, noise,
+  "sì"), the agent resumes after the mute and the caller loses that part of the sentence. On real lines,
+  echo of the agent's own voice could trigger it: check `vad.thresholdDbfs` before enabling it in production.
+  The agent's `call_ended` records `localBargeIns`, and the report breaks interruption runs down one by one.
 - No tools in phase 0.
 
 ## Requirements

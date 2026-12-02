@@ -52,6 +52,8 @@ export const configSchema = z.object({
         dropSilentFrames: z.boolean().default(true),
         /** After a detected interruption, drop agent audio for this long unless the agent starts speaking again. 0 disables. */
         postInterruptMuteMs: z.number().int().min(0).default(0),
+        /** >0: on a barge-in heard by the local VAD, clear the 3CX buffer and mute the agent for up to this long. */
+        localBargeInMuteMs: z.number().int().min(0).default(0),
         /** Caller audio kept while Mistral is not consuming it yet (before the agent joins). Older audio is dropped. */
         maxInputBacklogMs: z.number().int().positive().default(200),
         /** How long after a barge-in we wait for the agent to go silent before giving up on the trial. */
