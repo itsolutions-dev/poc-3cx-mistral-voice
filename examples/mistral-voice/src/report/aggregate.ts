@@ -1,0 +1,220 @@
+import type {
+    AvailabilityProbeEvent,
+    BenchResultEvent,
+    HostInfoEvent,
+    CallEndedEvent,
+    CallErrorEvent,
+    InterruptionEvent,
+    MetricEvent,
+    ProcessSampleEvent,
+    RunMarkerEvent,
+    Scenario,
+    SessionReadyEvent,
+    Side,
+    TurnLatencyEvent,
+} from '../metrics/events.ts';
+import { countBy, max, mean, percentile } from '../metrics/stats.ts';
+
+export interface Distribution {
+    n: number;
+    p50: number | null;
+    p95: number | null;
+    max: number | null;
+}
+
+export function distribution(values: readonly number[]): Distribution {
+    return { n: values.length, p50: percentile(values, 50), p95: percentile(values, 95), max: max(values) };
+}
+
+export interface RunWindow {
+    runId: string;
+    scenario: Scenario;
+    calls: number;
+    start: number;
+    end: number;
+}
+
+export interface ConcurrencyRun {
+    run: RunWindow;
+    botCallsStarted: number;
+    botCallsFailed: number;
+    agentErrors: Map<string, number>;
+    botErrors: Map<string, number>;
+    cpuAvg: number | null;
+    cpuP95: number | null;
+    cpuMax: number | null;
+    rssMax: number | null;
+    eldP99Max: number | null;
+    outGapP95: number | null;
+    outputOverflows: number;
+    inputFramesDropped: number;
+    latencyBot: Distribution;
+    latencyAgent: Distribution;
+}
+
+export interface InterruptionSummary {
+    side: Side;
+    trials: number;
+    stopped: number;
+    timeToSilence: Distribution;
+    /** Agent side: barge-in -> provider state change. */
+    stateChangeDelay: Distribution;
+}
+
+export interface AvailabilitySummary {
+    probes: number;
+    ok: number;
+    failuresByStage: Map<string, number>;
+    failuresByCode: Map<string, number>;
+    initMs: Distribution;
+    connectMs: Distribution;
+    agentReadyMs: Distribution;
+    serverHosts: Map<string, number>;
+    firstAt: number | null;
+    lastAt: number | null;
+    callSessionsReady: number;
+    callSessionFailures: number;
+    callInitMs: Distribution;
+    callConnectMs: Distribution;
+}
+
+export interface Report {
+    sources: { events: number; byType: Map<string, number> };
+    concurrency: ConcurrencyRun[];
+    latencyOverall: { bot: Distribution; agent: Distribution };
+    interruptions: InterruptionSummary[];
+    availability: AvailabilitySummary;
+    bench: BenchResultEvent[];
+    hosts: HostInfoEvent[];
+}
+
+function ofType<T extends MetricEvent['type']>(events: readonly MetricEvent[], type: T): Extract<MetricEvent, { type: T }>[] {
+    return events.filter((e): e is Extract<MetricEvent, { type: T }> => e.type === type);
+}
+
+const within = (w: RunWindow) => (e: { ts: number }): boolean => e.ts >= w.start && e.ts <= w.end;
+
+export function runWindows(markers: readonly RunMarkerEvent[]): RunWindow[] {
+    const byRun = new Map<string, { start?: RunMarkerEvent; end?: RunMarkerEvent }>();
+    for (const m of markers) {
+        const entry = byRun.get(m.runId) ?? {};
+        if (m.phase === 'start') entry.start = m;
+        else entry.end = m;
+        byRun.set(m.runId, entry);
+    }
+    const windows: RunWindow[] = [];
+    for (const [runId, { start, end }] of byRun) {
+        // A run without an end marker (crashed bot) is still reported up to its last event.
+        if (start === undefined) continue;
+        windows.push({ runId, scenario: start.scenario, calls: start.calls, start: start.ts, end: end?.ts ?? Number.POSITIVE_INFINITY });
+    }
+    return windows.sort((a, b) => a.start - b.start);
+}
+
+function concurrencyRun(w: RunWindow, events: readonly MetricEvent[]): ConcurrencyRun {
+    const inRun = within(w);
+    const samples = ofType(events, 'process_sample').filter((s: ProcessSampleEvent) => s.process === 'agent' && s.activeCalls > 0 && inRun(s));
+    const errors = ofType(events, 'call_error');
+    const agentErrors = errors.filter((e: CallErrorEvent) => e.side === 'agent' && inRun(e));
+    const botErrors = errors.filter((e) => e.side === 'bot' && e.runId === w.runId);
+    const agentEnded = ofType(events, 'call_ended').filter((e: CallEndedEvent) => e.side === 'agent' && inRun(e));
+    const latencies = ofType(events, 'turn_latency');
+    const cpu = samples.map((s) => s.cpuPct);
+    return {
+        run: w,
+        botCallsStarted: ofType(events, 'call_started').filter((e) => e.side === 'bot' && e.runId === w.runId).length,
+        botCallsFailed: new Set(botErrors.filter((e) => e.fatal).map((e) => e.callId)).size,
+        agentErrors: countBy(agentErrors, (e) => `${e.stage}/${e.code}${e.fatal ? ' (fatal)' : ''}`),
+        botErrors: countBy(botErrors, (e) => `${e.stage}/${e.code}${e.fatal ? ' (fatal)' : ''}`),
+        cpuAvg: mean(cpu),
+        cpuP95: percentile(cpu, 95),
+        cpuMax: max(cpu),
+        rssMax: max(samples.map((s) => s.rssMb)),
+        eldP99Max: max(samples.map((s) => s.eldP99Ms)),
+        outGapP95: percentile(agentEnded.flatMap((e) => (e.outFrameGapMaxMs === undefined ? [] : [e.outFrameGapMaxMs])), 95),
+        outputOverflows: agentEnded.reduce((acc, e) => acc + (e.outputOverflows ?? 0), 0),
+        inputFramesDropped: agentEnded.reduce((acc, e) => acc + (e.inputFramesDropped ?? 0), 0),
+        latencyBot: distribution(latencies.filter((l: TurnLatencyEvent) => l.side === 'bot' && l.runId === w.runId).map((l) => l.latencyMs)),
+        latencyAgent: distribution(latencies.filter((l) => l.side === 'agent' && inRun(l)).map((l) => l.latencyMs)),
+    };
+}
+
+function interruptionSummary(side: Side, events: readonly InterruptionEvent[]): InterruptionSummary {
+    const own = events.filter((e) => e.side === side);
+    const stopped = own.flatMap((e) => (e.timeToSilenceMs === null ? [] : [e.timeToSilenceMs]));
+    const stateDelay = own.flatMap((e) => (e.stateChangeAt === undefined || e.stateChangeAt === null ? [] : [e.stateChangeAt - e.bargeInAt]));
+    return { side, trials: own.length, stopped: stopped.length, timeToSilence: distribution(stopped), stateChangeDelay: distribution(stateDelay) };
+}
+
+function availability(probes: readonly AvailabilityProbeEvent[], ready: readonly SessionReadyEvent[], errors: readonly CallErrorEvent[]): AvailabilitySummary {
+    const ok = probes.filter((p) => p.ok);
+    const failed = probes.filter((p) => !p.ok);
+    const num = (vals: (number | undefined)[]): number[] => vals.flatMap((v) => (v === undefined ? [] : [v]));
+    const ts = probes.map((p) => p.ts);
+    const sessionFailures = errors.filter((e) => e.side === 'agent' && (e.stage === 'init' || e.stage === 'connect'));
+    return {
+        probes: probes.length,
+        ok: ok.length,
+        failuresByStage: countBy(failed, (p) => p.errorStage ?? 'unknown'),
+        failuresByCode: countBy(failed, (p) => p.errorCode ?? 'unknown'),
+        initMs: distribution(num(ok.map((p) => p.initMs))),
+        connectMs: distribution(num(ok.map((p) => p.connectMs))),
+        agentReadyMs: distribution(num(ok.map((p) => p.agentReadyMs))),
+        serverHosts: countBy(probes.filter((p) => p.serverHost !== undefined), (p) => p.serverHost ?? ''),
+        firstAt: ts.length === 0 ? null : Math.min(...ts),
+        lastAt: ts.length === 0 ? null : Math.max(...ts),
+        callSessionsReady: ready.length,
+        callSessionFailures: sessionFailures.length,
+        callInitMs: distribution(ready.map((r) => r.initMs)),
+        callConnectMs: distribution(ready.map((r) => r.connectMs)),
+    };
+}
+
+/** One entry per distinct (process, host) combination. */
+function uniqueHosts(items: readonly HostInfoEvent[]): HostInfoEvent[] {
+    const seen = new Map<string, HostInfoEvent>();
+    for (const h of items) {
+        const key = `${h.process}|${h.node}|${h.platform}|${h.cpus}|${h.cpuModel}|${h.totalMemMb}`;
+        if (!seen.has(key)) seen.set(key, h);
+    }
+    return [...seen.values()].sort((a, b) => a.process.localeCompare(b.process));
+}
+
+export function aggregate(events: readonly MetricEvent[]): Report {
+    const windows = runWindows(ofType(events, 'run_marker'));
+    const latencies = ofType(events, 'turn_latency');
+    const interruptions = ofType(events, 'interruption');
+    return {
+        sources: { events: events.length, byType: countBy(events, (e) => e.type) },
+        concurrency: windows.filter((w) => w.scenario === 'concurrency').map((w) => concurrencyRun(w, events)),
+        latencyOverall: {
+            bot: distribution(latencies.filter((l) => l.side === 'bot').map((l) => l.latencyMs)),
+            agent: distribution(latencies.filter((l) => l.side === 'agent').map((l) => l.latencyMs)),
+        },
+        interruptions: [interruptionSummary('bot', interruptions), interruptionSummary('agent', interruptions)],
+        availability: availability(ofType(events, 'availability_probe'), ofType(events, 'session_ready'), ofType(events, 'call_error')),
+        bench: ofType(events, 'bench_result').sort((a, b) => a.calls - b.calls || a.ts - b.ts),
+        hosts: uniqueHosts(ofType(events, 'host_info')),
+    };
+}
+
+/** Parses JSON Lines, skipping blank and malformed lines (reported via the callback). */
+export function parseJsonl(text: string, onBadLine: (lineNo: number) => void): MetricEvent[] {
+    const events: MetricEvent[] = [];
+    const lines = text.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i]?.trim();
+        if (!line) continue;
+        try {
+            const parsed: unknown = JSON.parse(line);
+            if (typeof parsed === 'object' && parsed !== null && 'type' in parsed && 'ts' in parsed) {
+                events.push(parsed as MetricEvent);
+            } else {
+                onBadLine(i + 1);
+            }
+        } catch {
+            onBadLine(i + 1);
+        }
+    }
+    return events;
+}

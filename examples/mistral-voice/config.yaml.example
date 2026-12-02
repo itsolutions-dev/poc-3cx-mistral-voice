@@ -1,0 +1,70 @@
+# Copy to config.yaml. Secrets are NOT read from this file, only from the environment:
+#   MISTRAL_API_KEY       Mistral API key with access to voice sessions
+#   TCX_AGENT_APP_SECRET  client secret of the agent service principal
+#   TCX_BOT_APP_SECRET    client secret of the bot service principal (load tests only)
+
+# Port 443 or the PBX web port (e.g. 5001): the SDK uses HTTPS + WebSocket on it.
+pbxBase: https://your-pbx.3cx.eu
+
+agent:
+  # Client ID of the service principal with Call Control API access (callers dial this number).
+  appId: "aiagent"
+
+mistral:
+  server: eu                 # REST endpoint https://api.eu.mistral.ai
+  instructions: |
+    Sei l'assistente telefonico di IT Solutions. Rispondi in italiano, in modo cordiale e conciso.
+    Se il chiamante chiede una descrizione dettagliata dei servizi, rispondi con almeno quattro o cinque frasi.
+  welcomeMessage: "Buongiorno, sono l'assistente virtuale di IT Solutions. Come posso aiutarla?"
+  # llmModel: <model id>     # omit to use the provider default
+  tts:
+    voiceId: <voice id>      # list with client.audio.voices
+    # model: <tts model id>
+  stt:
+    language: it
+  allowInterruptions: true
+
+bridge:
+  maxConcurrentCalls: 25
+  maxOutputBufferMs: 500     # writer buffer cap before forcing a clear (counted as overflow)
+  dropDigitalSilence: true   # the 3CX writer already produces its own silence
+  postInterruptMuteMs: 0     # >0: drop agent audio after a barge-in until the agent speaks again
+  maxInputBacklogMs: 200     # caller audio kept until Mistral starts reading it
+  interruptionWindowMs: 3000
+  agentSilenceGapMs: 400
+
+vad:                         # measurement markers only (turn detection is done by Mistral)
+  thresholdDbfs: -45
+  minSpeechMs: 100
+  hangoverMs: 300
+
+metrics:
+  dir: ./results
+  sampleIntervalMs: 1000
+
+# Synthetic caller for `yarn loadtest` (second service principal on the same PBX).
+bot:
+  appId: "aibot"
+  # agentDestination: "aiagent"   # defaults to agent.appId
+  promptsDir: ./prompts
+  # WAV, PCM 16-bit mono 8 kHz. Short questions answered in one or two sentences.
+  turnPrompts:
+    - orari.wav
+    - indirizzo.wav
+    - contatti.wav
+  # A question that triggers a long answer (barge-in target).
+  longAnswerPrompt: servizi-dettaglio.wav
+  # Spoken over the agent: at least 1.5 s.
+  bargeInPrompt: interruzione.wav
+  answerTimeoutMs: 15000
+  welcomeTimeoutMs: 15000
+  agentEndSilenceMs: 900
+  maxAgentTurnMs: 60000
+  bargeInDelayMinMs: 1500
+  bargeInDelayMaxMs: 3000
+  callSetupTimeoutMs: 20000
+
+probe:
+  instructions: Sei un assistente di test. Rispondi brevemente.
+  welcomeMessage: Pronto.
+  agentReadyTimeoutMs: 15000

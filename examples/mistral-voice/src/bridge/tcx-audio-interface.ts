@@ -1,0 +1,186 @@
+import type { AudioInterface } from '@mistralai/mistralai/extra/voice-agents/index.js';
+import { PcmFramer } from '../audio/framer.ts';
+import { FRAME_MS, TCX_FRAME_SAMPLES, bytesToInt16, int16ToBuffer, int16ToBytes, isDigitalSilence } from '../audio/pcm.ts';
+import { Downsampler6x, Upsampler6x } from '../audio/resampler.ts';
+import type { Clock } from '../metrics/clock.ts';
+import type { AgentCallMeter } from './agent-call-meter.ts';
+
+/** Subset of the 3CX SDK AudioWriter used by the bridge (eases testing). */
+export interface PcmSink {
+    write(chunk: Buffer): void;
+    clear(): void;
+    readonly bufferedBytes: number;
+}
+
+/** Subset of a Node Readable used by the bridge. */
+export interface PcmSource extends AsyncIterable<Uint8Array | string> {
+    destroy(error?: Error): unknown;
+}
+
+export interface TcxAudioInterfaceOptions {
+    openInput: () => Promise<PcmSource>;
+    sink: PcmSink;
+    meter: AgentCallMeter;
+    clock: Clock;
+    dropDigitalSilence: boolean;
+    maxOutputBufferMs: number;
+    postInterruptMuteMs: number;
+    /** Caller audio kept while the provider is not consuming (e.g. before the agent joins). */
+    maxInputBacklogMs: number;
+}
+
+export interface AudioStats {
+    framesOut: number;
+    framesDroppedSilent: number;
+    framesDroppedGate: number;
+    outputOverflows: number;
+    inputFramesDropped: number;
+}
+
+/** 8 kHz, 16-bit mono = 16 bytes per millisecond. */
+const TCX_BYTES_PER_MS = 16;
+
+/**
+ * Mistral `AudioInterface` backed by a 3CX participant.
+ *
+ * Input:  3CX stream (8 kHz, arbitrary chunks) is read continuously from
+ *         `start()` into a bounded queue of 20 ms frames; `inputAudio()`
+ *         drains it, upsampling x6 to 48 kHz. The SDK only starts pulling once
+ *         the agent has joined: without the bound, the audio received before
+ *         would become a permanent delay for the whole call.
+ * Output: Mistral mixer (48 kHz, one 20 ms frame every 20 ms, zeros when silent)
+ *         -> drop zeros -> /6 -> 3CX AudioWriter (which paces and fills silence itself).
+ */
+export class TcxAudioInterface implements AudioInterface {
+    private readonly opts: TcxAudioInterfaceOptions;
+    private readonly framer = new PcmFramer(TCX_FRAME_SAMPLES);
+    private readonly up = new Upsampler6x();
+    private readonly down = new Downsampler6x();
+    private readonly maxQueuedFrames: number;
+    private readonly queue: Int16Array[] = [];
+    private wake: (() => void) | null = null;
+    private input: PcmSource | null = null;
+    private inputEnded = false;
+    private inputError: unknown = null;
+    private stopped = false;
+    private downIdle = true;
+    private muteUntil = 0;
+    private readonly stats: AudioStats = { framesOut: 0, framesDroppedSilent: 0, framesDroppedGate: 0, outputOverflows: 0, inputFramesDropped: 0 };
+
+    constructor(opts: TcxAudioInterfaceOptions) {
+        this.opts = opts;
+        this.maxQueuedFrames = Math.max(1, Math.ceil(opts.maxInputBacklogMs / FRAME_MS));
+    }
+
+    get audioStats(): Readonly<AudioStats> {
+        return this.stats;
+    }
+
+    async start(): Promise<void> {
+        this.input = await this.opts.openInput();
+        // readLoop never rejects: errors are stored and rethrown by inputAudio().
+        void this.readLoop(this.input);
+    }
+
+    async *inputAudio(): AsyncGenerator<Uint8Array> {
+        while (!this.stopped) {
+            const frame = this.queue.shift();
+            if (frame !== undefined) {
+                yield int16ToBytes(this.up.process(frame));
+                continue;
+            }
+            if (this.inputEnded) {
+                if (this.inputError !== null && !this.stopped) throw this.inputError;
+                return;
+            }
+            await new Promise<void>((resolve) => {
+                this.wake = resolve;
+            });
+        }
+    }
+
+    outputAudio(audio: Uint8Array): Promise<void> {
+        const now = this.opts.clock.now();
+        const samples = bytesToInt16(audio);
+        const audible = !isDigitalSilence(samples);
+        this.opts.meter.onOutputFrame(now, audible);
+
+        if (!audible && this.opts.dropDigitalSilence) {
+            this.stats.framesDroppedSilent++;
+            if (!this.downIdle) {
+                // Avoid filtering the next utterance with stale history.
+                this.down.reset();
+                this.downIdle = true;
+            }
+            return Promise.resolve();
+        }
+        if (now < this.muteUntil) {
+            this.stats.framesDroppedGate++;
+            return Promise.resolve();
+        }
+        this.downIdle = false;
+        const out = this.down.process(samples);
+        const capBytes = this.opts.maxOutputBufferMs * TCX_BYTES_PER_MS;
+        if (this.opts.sink.bufferedBytes > capBytes) {
+            this.opts.sink.clear();
+            this.stats.outputOverflows++;
+        }
+        this.opts.sink.write(int16ToBuffer(out));
+        this.stats.framesOut++;
+        return Promise.resolve();
+    }
+
+    /** Barge-in: drop what is queued for the caller and optionally mute for a while. */
+    interrupt(at: number): void {
+        this.opts.sink.clear();
+        if (this.opts.postInterruptMuteMs > 0) this.muteUntil = at + this.opts.postInterruptMuteMs;
+    }
+
+    /** The agent started a new utterance: lift any post-interruption mute. */
+    unmute(): void {
+        this.muteUntil = 0;
+    }
+
+    /**
+     * Ends `inputAudio()` immediately. The read loop is not awaited: it ends
+     * when the destroyed stream rejects, and must not be able to block close().
+     */
+    stop(): Promise<void> {
+        this.stopped = true;
+        this.input?.destroy();
+        this.input = null;
+        this.notify();
+        return Promise.resolve();
+    }
+
+    private async readLoop(input: PcmSource): Promise<void> {
+        try {
+            for await (const chunk of input) {
+                if (this.stopped) break;
+                const bytes = typeof chunk === 'string' ? Buffer.from(chunk, 'binary') : chunk;
+                for (const frame of this.framer.push(bytes)) {
+                    // Timestamped on arrival, independently of when the provider consumes it.
+                    this.opts.meter.onInboundFrame(frame, this.opts.clock.now());
+                    this.queue.push(frame);
+                    if (this.queue.length > this.maxQueuedFrames) {
+                        this.queue.shift();
+                        this.stats.inputFramesDropped++;
+                    }
+                }
+                this.notify();
+            }
+        } catch (err) {
+            // Destroying the stream in stop() rejects the iterator: that is a normal end.
+            if (!this.stopped) this.inputError = err;
+        } finally {
+            this.inputEnded = true;
+            this.notify();
+        }
+    }
+
+    private notify(): void {
+        const wake = this.wake;
+        this.wake = null;
+        wake?.();
+    }
+}

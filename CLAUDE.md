@@ -10,6 +10,7 @@ yarn start:openai            # @3cx-examples/openai-realtime
 yarn start:alibaba-qwen      # @3cx-examples/alibaba-qwen-realtime
 yarn start:xai               # @3cx-examples/xai-realtime
 yarn start:gemini            # @3cx-examples/gemini-realtime
+yarn start:mistral           # @3cx-examples/mistral-voice
 yarn build          # all workspaces
 yarn lint           # all workspaces
 ```
@@ -39,6 +40,7 @@ Per-example (from `examples/<name>/`): `yarn start`, `yarn build`, `yarn lint`.
 | `examples/alibaba-qwen-realtime` | `cloud/qwen-realtime`   | Alibaba DashScope Qwen Omni Realtime |
 | `examples/xai-realtime`          | `cloud/xai-realtime`    | xAI Grok Voice Agent WebSocket       |
 | `examples/gemini-realtime`       | `cloud/gemini-realtime` | Gemini Live API WebSocket            |
+| `examples/mistral-voice`         | —                       | Mistral Voice Agents (LiveKit/WebRTC), prototype with measurement harness; results in `docs/poc-results.md` |
 
 ## Refreshing an example from a branch
 
