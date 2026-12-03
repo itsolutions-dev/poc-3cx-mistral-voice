@@ -93,8 +93,14 @@ export interface Report {
     interruptions: InterruptionSummary[];
     interruptionRuns: InterruptionRun[];
     availability: AvailabilitySummary;
-    bench: BenchResultEvent[];
+    bench: BenchRow[];
     hosts: HostInfoEvent[];
+}
+
+export interface BenchRow {
+    result: BenchResultEvent;
+    /** The bench host_info of the file the result came from; null if none precedes it. */
+    host: HostInfoEvent | null;
 }
 
 function ofType<T extends MetricEvent['type']>(events: readonly MetricEvent[], type: T): Extract<MetricEvent, { type: T }>[] {
@@ -192,6 +198,20 @@ function availability(probes: readonly AvailabilityProbeEvent[], ready: readonly
     };
 }
 
+/**
+ * Bench results carry no host: each bench file starts with its own host_info and the files are
+ * concatenated in order, so a result belongs to the last bench host_info before it.
+ */
+function benchRows(events: readonly MetricEvent[]): BenchRow[] {
+    const rows: BenchRow[] = [];
+    let host: HostInfoEvent | null = null;
+    for (const e of events) {
+        if (e.type === 'host_info' && e.process === 'bench') host = e;
+        else if (e.type === 'bench_result') rows.push({ result: e, host });
+    }
+    return rows.sort((a, b) => a.result.calls - b.result.calls || a.result.ts - b.result.ts);
+}
+
 /** One entry per distinct (process, host) combination. */
 function uniqueHosts(items: readonly HostInfoEvent[]): HostInfoEvent[] {
     const seen = new Map<string, HostInfoEvent>();
@@ -218,7 +238,7 @@ export function aggregate(events: readonly MetricEvent[]): Report {
         interruptions: [interruptionSummary('bot', interruptions), interruptionSummary('agent', interruptions)],
         interruptionRuns: windows.filter((w) => w.scenario === 'interruption').map((w) => interruptionRun(w, interruptions, events)),
         availability: availability(ofType(events, 'availability_probe'), ofType(events, 'session_ready'), ofType(events, 'call_error')),
-        bench: ofType(events, 'bench_result').sort((a, b) => a.calls - b.calls || a.ts - b.ts),
+        bench: benchRows(events),
         hosts: uniqueHosts(ofType(events, 'host_info')),
     };
 }

@@ -107,6 +107,21 @@ describe('report', () => {
         expect(r.bench).toHaveLength(1);
     });
 
+    it('labels each bench result with the host of its own file', () => {
+        const host = (cpuModel: string, platform: string): MetricEvent => ({ type: 'host_info', ts: 0, process: 'bench', node: 'v24', platform, cpus: 4, cpuModel, totalMemMb: 1 });
+        const bench = (ts: number, calls: number): MetricEvent => ({ type: 'bench_result', ts, calls, durationSec: 30, cpuPctAvg: 1, cpuPctMax: 2, rssMbMax: 3, eldP99MsMax: 4, pacingLateP99Ms: 5 });
+        // Files are concatenated in order, each starting with its host_info.
+        const events = [host('CPU-A', 'win32 10.0'), bench(10, 5), bench(11, 10), host('CPU-B', 'linux 6.12'), bench(20, 5), bench(30, 1)];
+        const r = aggregate(events);
+        expect(r.bench.map((b) => [b.result.calls, b.host?.cpuModel])).toEqual([[1, 'CPU-B'], [5, 'CPU-A'], [5, 'CPU-B'], [10, 'CPU-A']]);
+        const md = renderMarkdown(r, new Date(0), []);
+        expect(md).toContain('| Host | Chiamate simulate |');
+        expect(md).toContain('| CPU-A (win32) | 5 | 30 s |');
+        expect(md).toContain('| CPU-B (linux) | 5 | 30 s |');
+        // A bench result with no preceding bench host_info has no host.
+        expect(renderMarkdown(aggregate([bench(1, 5)]), new Date(0), [])).toContain('| — | 5 | 30 s |');
+    });
+
     it('renders all four measurement sections, also with no data', () => {
         const full = renderMarkdown(aggregate(fixture), new Date(0), ['a.jsonl']);
         for (const heading of ['## 1.', '## 2.', '## 3.', '## 4.']) expect(full).toContain(heading);

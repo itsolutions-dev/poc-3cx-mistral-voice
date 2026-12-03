@@ -70,8 +70,11 @@ function hostsSection(report: Report): string {
 
 function benchSection(report: Report): string {
     if (report.bench.length === 0) return '_Nessun benchmark registrato._ Eseguire `yarn bench`.\n';
-    const rows = report.bench.map((b) => `| ${b.calls} | ${b.durationSec} s | ${b.cpuPctAvg.toFixed(1)} / ${b.cpuPctMax.toFixed(1)} | ${b.rssMbMax.toFixed(0)} MB | ${b.eldP99MsMax.toFixed(1)} ms | ${b.pacingLateP99Ms.toFixed(1)} ms |`).join('\n');
-    return `| Chiamate simulate | Durata | CPU media / max (% di un core) | RSS max | Ritardo event loop p99 max | Ritardo dei cicli a 20 ms (p99) |\n|---|---|---|---|---|---|\n${rows}\n`;
+    const rows = report.bench.map(({ result: b, host }) => {
+        const hostLabel = host === null ? DASH : `${host.cpuModel} (${host.platform.split(' ')[0]})`;
+        return `| ${hostLabel} | ${b.calls} | ${b.durationSec} s | ${b.cpuPctAvg.toFixed(1)} / ${b.cpuPctMax.toFixed(1)} | ${b.rssMbMax.toFixed(0)} MB | ${b.eldP99MsMax.toFixed(1)} ms | ${b.pacingLateP99Ms.toFixed(1)} ms |`;
+    }).join('\n');
+    return `| Host | Chiamate simulate | Durata | CPU media / max (% di un core) | RSS max | Ritardo event loop p99 max | Ritardo dei cicli a 20 ms (p99) |\n|---|---|---|---|---|---|---|\n${rows}\n`;
 }
 
 export function renderMarkdown(report: Report, generatedAt: Date, sourceFiles: readonly string[]): string {
