@@ -1,9 +1,9 @@
 # Risultati del prototipo 3CX ↔ Mistral Voice
 
-> File generato da `yarn report` (examples/mistral-voice) il 2026-12-03T11:16:53.799Z.
+> File generato da `yarn report` (examples/mistral-voice) il 2026-12-03T13:18:44.703Z.
 > Non modificare a mano le tabelle: rigenerarle dai file JSONL. Le conclusioni vanno nella sezione finale.
 
-Fonti: 15 file JSONL, 6227 eventi (process_sample: 5099; turn_latency: 665; availability_probe: 156; interruption: 92; call_started: 68; call_ended: 68; session_ready: 28; call_error: 18; host_info: 15; run_marker: 12; bench_result: 6).
+Fonti: 18 file JSONL, 12234 eventi (process_sample: 10485; turn_latency: 1159; availability_probe: 156; call_started: 108; call_ended: 108; interruption: 95; session_ready: 53; call_error: 30; host_info: 18; run_marker: 16; bench_result: 6).
 
 ## Host di misura
 
@@ -36,6 +36,8 @@ Fonti: 15 file JSONL, 6227 eventi (process_sample: 5099; turn_latency: 665; avai
 | 761cf79d | 5 | 2026-12-02 16:11:19 | 5 / 0 | 144.3 / 261.3 / 427.9 | 303 MB | 208.3 ms | 240.1 ms | 0 |
 | 2a4fa096 | 10 | 2026-12-02 16:34:49 | 10 / 0 | 275.9 / 386.2 / 513.4 | 524 MB | 429.9 ms | 451.8 ms | 131 |
 | d2e05691 | 16 | 2026-12-02 16:38:59 | 16 / 6 | 282.9 / 409.2 / 506.4 | 615 MB | 314.1 ms | 317.4 ms | 56 |
+| dbe72139 | 5 | 2026-12-03 12:16:16 | 5 / 0 | 121.8 / 139.9 / 182.0 | 380 MB | 49.9 ms | 67.5 ms | 0 |
+| 5cc30127 | 10 | 2026-12-03 13:06:44 | 10 / 0 | 209.3 / 235.5 / 281.9 | 517 MB | 64.5 ms | 125.0 ms | 0 |
 
 Errori per esecuzione:
 
@@ -43,13 +45,15 @@ Errori per esecuzione:
 - **761cf79d** (5 chiamate) — errori agente: nessuno. Errori bot: nessuno. Frame del chiamante scartati prima che Mistral li leggesse: 35.
 - **2a4fa096** (10 chiamate) — errori agente: nessuno. Errori bot: scenario/agent_overlap: 4. Frame del chiamante scartati prima che Mistral li leggesse: 959.
 - **d2e05691** (16 chiamate) — errori agente: init/SDKError (fatal): 6. Errori bot: scenario/AxiosError (fatal): 4; scenario/scenario_failed (fatal): 2; scenario/agent_overlap: 2. Frame del chiamante scartati prima che Mistral li leggesse: 476.
+- **dbe72139** (5 chiamate) — errori agente: nessuno. Errori bot: nessuno. Frame del chiamante scartati prima che Mistral li leggesse: 0.
+- **5cc30127** (10 chiamate) — errori agente: nessuno. Errori bot: scenario/agent_overlap: 1. Frame del chiamante scartati prima che Mistral li leggesse: 85.
 
 ## 2. Latenza fine frase del cliente → primo audio dell'agente
 
 | Punto di misura | Risultato |
 |---|---|
-| End-to-end, lato bot (fine prompt consegnato al PBX → primo audio dell'agente ricevuto dal PBX) | n=291, p50 4431 ms, p95 5749 ms, max 7221 ms |
-| Ponte + Mistral, lato agente (fine parlato del chiamante secondo il VAD → primo frame non silenzioso consegnato a 3CX) | n=374, p50 2536 ms, p95 3612 ms, max 5226 ms |
+| End-to-end, lato bot (fine prompt consegnato al PBX → primo audio dell'agente ricevuto dal PBX) | n=481, p50 4161 ms, p95 5640 ms, max 7221 ms |
+| Ponte + Mistral, lato agente (fine parlato del chiamante secondo il VAD → primo frame non silenzioso consegnato a 3CX) | n=678, p50 2529 ms, p95 3576 ms, max 5226 ms |
 
 Per esecuzione:
 
@@ -59,6 +63,8 @@ Per esecuzione:
 | 761cf79d | 5 | n=61, p50 3438 ms, p95 4259 ms, max 4775 ms | n=61, p50 2673 ms, p95 3529 ms, max 3985 ms |
 | 2a4fa096 | 10 | n=109, p50 4853 ms, p95 5996 ms, max 7221 ms | n=109, p50 2688 ms, p95 3831 ms, max 5226 ms |
 | d2e05691 | 16 | n=117, p50 4430 ms, p95 5741 ms, max 6277 ms | n=117, p50 2583 ms, p95 3668 ms, max 4440 ms |
+| dbe72139 | 5 | n=65, p50 3317 ms, p95 4504 ms, max 4855 ms | n=65, p50 2156 ms, p95 3259 ms, max 3655 ms |
+| 5cc30127 | 10 | n=125, p50 3777 ms, p95 5270 ms, max 6110 ms | n=124, p50 2696 ms, p95 3645 ms, max 4249 ms |
 
 ## 3. Interruzioni (obiettivo: 20 prove)
 
@@ -86,9 +92,9 @@ Per esecuzione (Barge-in gestiti dal ponte > 0 = mitigazione `bridge.localBargeI
 | Join WebRTC | n=156, p50 493 ms, p95 1604 ms, max 2914 ms |
 | Dal join al primo audio dell'agente | n=156, p50 1208 ms, p95 2209 ms, max 3347 ms |
 | Host media assegnati | livekit.mistral.ai: 156 |
-| Sessioni avviate durante i test di carico | 82.35% (28/34) |
-| ...creazione sessione | n=28, p50 224 ms, p95 840 ms, max 1006 ms |
-| ...join WebRTC | n=28, p50 9057 ms, p95 12272 ms, max 13378 ms |
+| Sessioni avviate durante i test di carico | 89.83% (53/59) |
+| ...creazione sessione | n=53, p50 228 ms, p95 662 ms, max 1006 ms |
+| ...join WebRTC | n=53, p50 3112 ms, p95 12272 ms, max 13378 ms |
 
 ## Benchmark offline del percorso audio del ponte
 
