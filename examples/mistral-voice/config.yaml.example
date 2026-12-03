@@ -59,8 +59,8 @@ cascade:
     # goodbye: Arrivederci.    # spoken if the model hangs up without a word
     afterSpeechMs: 800         # drop the call this long after the goodbye has been played
   idle:                        # caller silent (gone, or forgot the call)
-    promptAfterMs: 20000       # ask "È ancora in linea?" after this silence; 0 = never hang up for silence
-    hangupAfterMs: 15000       # then say goodbye and hang up after this further silence
+    promptAfterMs: 10000       # ask "È ancora in linea?" after this silence; 0 = never hang up for silence
+    hangupAfterMs: 10000       # then say goodbye and hang up after this further silence
   tts:
     # model: voxtral-mini-tts-3   # defaults to mistral.tts.model
     sampleRate: 24000          # raw float32 PCM rate of the realtime speech endpoint (verified 2026-12-03)

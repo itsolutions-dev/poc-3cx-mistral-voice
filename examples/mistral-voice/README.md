@@ -80,8 +80,9 @@ Caller ── 3CX ── bridge ─┬─ realtime transcription (WebSocket, 16 
 - The agent hangs up. `cascade.endCall` gives the model a function (`termina_chiamata`) to call once
   the caller says goodbye; the call is dropped `afterSpeechMs` after the goodbye has been played
   (`call_ended.reason: agent_hangup`). A barge-in that cancels the goodbye keeps the call open.
-  `cascade.idle`: after 20 s of silence the agent asks "È ancora in linea?", after 15 s more it says
-  goodbye and hangs up (`idle_hangup`). The load-test bot never waits that long (`answerTimeoutMs` 15 s).
+  `cascade.idle`: after 10 s of silence the agent asks "È ancora in linea?", after 10 s more it says
+  goodbye and hangs up (`idle_hangup`). Silence means nobody speaks and no answer is being generated, so
+  the load-test bot, which waits for each answer and then speaks, does not trigger it.
 - Speculative answers are compared with the final transcript on their words only (Voxtral often sends
   the final punctuation after the eager end), and restarted as soon as a word arrives after it.
 - Tools run only after `turn.end`. `cascade.fakeTool` adds one function with a fixed delay and an

@@ -114,10 +114,10 @@ const cascadeSchema = z.object({
     /** Caller silent for long (gone, or forgot the call): ask, then say goodbye and hang up. */
     idle: z.object({
         /** Silence before asking whether the caller is still there; 0 = never hang up for silence. */
-        promptAfterMs: z.number().int().min(0).default(20000),
+        promptAfterMs: z.number().int().min(0).default(10000),
         prompt: z.string().min(1).default('È ancora in linea?'),
         /** Further silence after the question before hanging up. */
-        hangupAfterMs: z.number().int().min(0).default(15000),
+        hangupAfterMs: z.number().int().min(0).default(10000),
         goodbye: z.string().min(1).default('Non la sento più, chiudo la chiamata. Arrivederci.'),
     }).prefault({}),
 });

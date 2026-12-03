@@ -755,7 +755,7 @@ describe('config', () => {
         expect(config.engine).toBe('managed');
         expect(config.cascade).toMatchObject({ startOn: 'eager_end', stt: { sampleRate: 16000 }, tts: { sampleRate: 24000 }, bargeIn: { minWords: 2, resumeAfterMs: 1500 } });
         expect(config.bridge.localBargeInDbfs).toBeUndefined();
-        expect(config.cascade).toMatchObject({ endCall: { enabled: true, name: 'termina_chiamata' }, idle: { promptAfterMs: 20000, hangupAfterMs: 15000 }, llm: { timeZone: 'Europe/Rome' } });
+        expect(config.cascade).toMatchObject({ endCall: { enabled: true, name: 'termina_chiamata' }, idle: { promptAfterMs: 10000, hangupAfterMs: 10000 }, llm: { timeZone: 'Europe/Rome' } });
         expect(() => cascadeConfig({ llm: { timeZone: 'Marte/Base' } })).toThrow();
         expect(TCX_FRAME_SAMPLES * (config.cascade.stt.sampleRate / 8000)).toBe(320);
     });
