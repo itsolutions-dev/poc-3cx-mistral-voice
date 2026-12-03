@@ -109,14 +109,16 @@ Per esecuzione (Barge-in gestiti dal ponte > 0 = mitigazione `bridge.localBargeI
 
 ## Conclusioni
 
-> **Stato: 2026-12-03, dopo fumo, concorrenza a 5 / 10 / 16, interruzioni (20 prove senza e 20 con la mitigazione locale), benchmark offline, sonda di disponibilità di 1 ora (PC) e di 12 ore (server Linux).**
-> Manca la ripetizione delle prove di concorrenza con l'agente su un host Linux (procedura in `docs/poc-vm-linux.md`). `yarn report` rigenera tutto il file: questa sezione va reinserita dopo ogni rigenerazione.
+> **Stato: 2026-12-03, dopo fumo, concorrenza a 5 / 10 / 16 sul portatile e a 5 / 10 con l'agente sul server Linux, interruzioni (20 prove senza e 20 con la mitigazione locale), benchmark offline su entrambi gli host, sonda di disponibilità di 1 ora (PC) e di 12 ore (server Linux).**
+> `yarn report` rigenera tutto il file: questa sezione va reinserita dopo ogni rigenerazione.
 >
 > Legenda: **[M]** misurato (valore da questo report o dai JSONL in `results/`), **[D]** dedotto o ipotesi non verificata.
 
 ### Condizioni di misura e limiti
 
 - [M] **Host di misura: portatile Windows di sviluppo** (i9-12900HK, 20 core logici, 32 GB), con agente e bot sullo stesso host in processi separati, insieme a IDE e antivirus. Non è rappresentativo di un server di produzione: i valori di CPU e di ritardo dell'event loop valgono per questo host.
+- [M] **Host di misura Linux** (run dbe72139 e 5cc30127, 2026-12-03): agente in un container Docker `debian:bookworm-slim` con Node v24.23.0, su una VM Xen Debian 13 (Xeon Silver 4208, 16 vCPU, 16 GB), con `--network host` e limiti fissi `--cpus=4 --memory=4g` per simulare la VM di prova di `docs/poc-vm-linux.md`. La tabella "Host di misura" riporta i 16 core dell'host, non il limite del container. Bot sul portatile, orologi sincronizzati con NTP. `config.yaml` uguale a quello del portatile più `bridge.localBargeInMuteMs: 2000` (mitigazione attiva: 2 barge-in gestiti dal ponte nel run a 10).
+- [M] Due run sono esclusi dal report (file del bot spostati in `results/excluded/`): afdf796a, a cui ha risposto un'altra istanza con Client ID `aiagent` senza audio (l'agente sul server non ha ricevuto chiamate), e 0da48036 (10 chiamate), interrotto al terzo minuto dalla sospensione (Modern Standby) del portatile che faceva da bot. Le 10 sessioni di 0da48036 erano già collegate: restano nel conteggio "Sessioni avviate durante i test di carico".
 - [M] Agente e bot in processi separati. Il bot resta scarico anche a 10 chiamate (CPU p95 28% di un core, ritardo event loop p99 ≤ 37 ms), quindi non spiega il degrado dell'agente; la contesa sulla CPU dell'host resta possibile.
 - [M] Endpoint Mistral **globale** (`api.mistral.ai`): su `api.eu.mistral.ai` le rotte `/v1/audio/sessions` rispondono 404 `no Route matched` (GET e POST, verificato il 2026-12-02). Host media assegnato: `livekit.mistral.ai`.
 - [M] Voce TTS Lorenzo (`01a0f318-…`) con `voxtral-mini-tts-3`: `voxtral-mini-tts-latest` (2603) la rifiuta ("voice is not supported by this speech v1 tokenizer").
@@ -139,7 +141,16 @@ Per esecuzione (Barge-in gestiti dal ponte > 0 = mitigazione `bridge.localBargeI
 - [M] RSS dell'agente: 303 MB a 5 chiamate, 524–615 MB a 10.
 - [D] Il degrado a 10 chiamate non viene dal nostro codice audio (benchmark: 13% di un core per 10 chiamate simulate, cicli a 20 ms p99 17 ms). L'ipotesi più probabile è il lavoro per frame del modulo WebRTC (`@livekit/rtc-node`) sul thread JS, più la garbage collection; non è profilato. Gli stalli dell'event loop ritardano sia la lettura del flusso 3CX in ingresso (frame scartati oltre il limite di 200 ms) sia la consegna in uscita (buchi e overflow).
 - [D] Lo 0,5–1% di frame del chiamante persi, a raffiche di centinaia di ms, può tagliare sillabe e peggiorare il riconoscimento vocale; non verificato all'ascolto.
-- **Giudizio: accettabile a 5 chiamate per processo; non accettabile a 10** su questo host (stalli dell'event loop fino a 430 ms, overflow e perdita di audio su tutte le chiamate). Oltre 10 il limite è contrattuale (Mistral), non tecnico. Passi successivi: profilo CPU dell'agente a 10 chiamate (`--cpu-prof`), prova su un host Linux, più processi agente con 5 chiamate ciascuno, richiesta a Mistral di alzare il limite.
+- **Giudizio sul portatile Windows: accettabile a 5 chiamate per processo; non accettabile a 10** (stalli dell'event loop fino a 430 ms, overflow e perdita di audio su tutte le chiamate).
+
+**Con l'agente sul server Linux** (container da 4 CPU, run dbe72139 a 5 chiamate e 5cc30127 a 10). Valori a regime calcolati come sopra, dai JSONL dell'agente (dopo i primi 25 s, con chiamate attive):
+
+- [M] 5 chiamate: 5/5 sessioni, 0 errori, 0 overflow, 0 frame del chiamante scartati; CPU agente a regime media 121% di un core (max 156%); ritardo event loop p99 a regime max 20,6 ms (mai sopra 50 ms in 182 secondi); RSS 380 MB.
+- [M] 10 chiamate: 10/10 sessioni, 0 errori lato agente, **0 overflow**; CPU agente a regime media 209% di un core (max 264%); ritardo event loop p99 a regime max 39,5 ms (mai sopra 50 ms in 184 secondi); **85 frame del chiamante scartati (0,09%)**, su 3 chiamate su 10; buco massimo tra frame in uscita 125 ms (p95 sulle chiamate); RSS 517 MB. Sul portatile, a 10 chiamate: event loop p99 fino a 430 ms, 56–131 overflow, 0,5–1% di frame scartati.
+- [M] Nel report il ritardo event loop p99 massimo dei due run è 49,9 e 64,5 ms: i picchi cadono tra 2 e 10 s dall'inizio del run, mentre le chiamate si avviano.
+- [D] Circa 21–24% di un core Xeon per chiamata. A 10 chiamate il massimo (282% nel report) resta sotto il limite di 400% del container: 4 vCPU reggono 10 chiamate con margine. Non misurato oltre 10 chiamate, per il limite di Mistral.
+- [D] Il degrado del portatile a 10 chiamate dipendeva dall'host (Windows con IDE e antivirus, contesa con il bot), non dal ponte: su Linux lo stesso codice non ha stalli né overflow. La causa precisa sul portatile non è profilata.
+- **Giudizio sul server Linux: accettabile a 5 e a 10 chiamate per processo.** Oltre 10 il limite è contrattuale (Mistral), non tecnico. Passi successivi: richiesta a Mistral di alzare il limite, poi prova a 16 e 20 chiamate sullo stesso server.
 
 ### 2. Latenza fine frase → primo audio dell'agente
 
@@ -149,7 +160,10 @@ Per esecuzione (Barge-in gestiti dal ponte > 0 = mitigazione `bridge.localBargeI
 - [M] Collegamento WebRTC (`session.connect()`) sulle 27 sessioni dei test di carico: p50 9490 ms, p95 12272 ms, max 13378 ms; creazione sessione REST p50 224 ms. La distribuzione è bimodale: 0,8–3,1 s oppure 9,1–13,4 s, senza legame con l'ordine di avvio. Le sessioni lente sono 2 su 5 a 5 chiamate, 6 su 10 in entrambi i run a 10, 15 su 27 in totale.
 - [D] I ~2,6 s lato agente sono a valle del ponte: fine turno di Mistral, LLM, TTS, WebRTC; i dati non permettono di ripartirli tra queste fasi. La quota che cresce con il carico (bot − agente) è tra la consegna all'AudioWriter 3CX e il PBX: coerente con gli stalli dell'event loop dell'agente, perché il bot resta scarico; non verificato.
 - [D] La quota di collegamenti lenti cresce con il numero di sessioni contemporanee. Potrebbe essere una coda lato Mistral (assegnazione dell'agente alla stanza) o un timeout seguito da un ripiego di rete (per esempio da UDP a TCP/TURN); non verificato. Per il chiamante sono ~10 s di silenzio prima del benvenuto.
-- **Giudizio: non accettabile.** Già a 1–5 chiamate il p50 end-to-end è 2,7–3,4 s, il doppio di quanto un chiamante tollera senza percepire un'attesa (riferimento indicativo ≤ 1,5 s); a 10 sale a 4,4–4,9 s. Il collegamento da ~10 s si aggiunge all'inizio di ogni chiamata.
+- [M] Con l'agente sul server Linux, p50 / p95: end-to-end lato bot 3317 / 4504 ms a 5 chiamate, 3777 / 5270 ms a 10; ponte + Mistral lato agente 2156 / 3259 ms a 5, 2696 / 3645 ms a 10. La differenza bot − agente (p50) è 1,2 s a 5 e 1,1 s a 10: non cresce con il carico, al contrario del portatile (0,8 → 1,8–2,2 s).
+- [M] Collegamento WebRTC con l'agente sul server: a 5 chiamate 1108, 1850, 8472, 8674, 8874 ms (3 lente su 5); a 10 chiamate da 774 a 1297 ms in 7 sessioni, poi 3692, 8537 e 12278 ms (2 lente su 10). Nel run 0da48036, escluso dalle tabelle ma con sessioni già collegate, 4 su 10 tra 7,2 e 8,7 s. In totale 9 sessioni lente (≥ 7 s) su 25.
+- [D] Sul server l'agente non aggiunge latenza con il carico: la quota bot − agente resta ferma. La latenza che resta (p50 ~2,2–2,7 s lato agente) è a valle del ponte: fine turno di Mistral, LLM, TTS, WebRTC. I ~1,1 s in più lato bot sono il percorso nel PBX in entrambe le direzioni più il rilevamento del bot; il valore è più alto che sul portatile a 5 chiamate (0,8 s) e la causa non è verificata (il percorso di rete tra server e PBX è diverso).
+- **Giudizio: non accettabile, su entrambi gli host.** Già a 1–5 chiamate il p50 end-to-end è 2,7–3,4 s, il doppio di quanto un chiamante tollera senza percepire un'attesa (riferimento indicativo ≤ 1,5 s); a 10 sale a 4,4–4,9 s sul portatile e a 3,8 s con l'agente sul server. Il collegamento da 7–13 s si aggiunge all'inizio di molte chiamate, anche dal server.
 
 ### 3. Interruzioni
 
@@ -176,7 +190,8 @@ Per esecuzione (Barge-in gestiti dal ponte > 0 = mitigazione `bridge.localBargeI
 - [M] Sulle 156 sonde: creazione sessione p50 216 ms, p95 404 ms, max 1112 ms; join WebRTC p50 493 ms, p95 1604 ms, max 2914 ms; dal join al primo audio del benvenuto p50 1208 ms, p95 2209 ms, max 3347 ms. Host media sempre `livekit.mistral.ai`.
 - [D] Le 144 sonde del server dovrebbero aver usato i modelli fissati nel `config.yaml` copiato dal PC (`mistral-small-2603`, `voxtral-mini-transcribe-realtime-3`, `voxtral-mini-tts-3`); gli eventi della sonda non registrano i modelli, quindi va confermato sul server. Se è così, Mistral li accetta.
 - [M] Nessuna delle 156 sonde ha avuto il collegamento lento (massimo 2,9 s), che nei test di carico ha colpito 2 sessioni su 5 a 5 chiamate e 6 su 10 a 10 chiamate. Due sessioni singole del test di fumo sul PC, però, avevano impiegato 9,5 e 11,0 s.
-- [D] Il collegamento lento è legato alle sessioni contemporanee (o alla loro creazione ravvicinata) e forse alla rete del PC, non alla disponibilità del servizio. Da verificare ripetendo i test di carico con l'agente sul server.
+- [M] Con l'agente sul server Linux il collegamento lento resta: 9 sessioni su 25 tra 7,2 e 12,3 s nei tre run a 5 e 10 chiamate, mentre le 144 sonde singole dallo stesso server non superano 2,9 s.
+- [D] Il collegamento lento è legato alle sessioni contemporanee (o alla loro creazione ravvicinata), non alla rete del PC né alla disponibilità del servizio. La causa, lato Mistral o di rete, non è verificata.
 - [M] Sul server `eu` non è possibile misurare: la rotta delle sessioni vocali non esiste (404).
 - [M] Le sessioni rifiutate nei test di carico (6 su 33) sono tutte 429 per il limite di 10 sessioni contemporanee, non indisponibilità.
 - [D] Su 156 tentativi senza fallimenti, la disponibilità è alta, ma il campione non permette di stimare un valore da SLA (per esempio 99,9%): servirebbero settimane di sonde.
@@ -185,7 +200,9 @@ Per esecuzione (Barge-in gestiti dal ponte > 0 = mitigazione `bridge.localBargeI
 ### Benchmark offline del ponte
 
 - [M] Costo del nostro codice audio: 5 / 10 / 20 chiamate simulate → CPU media 8,4 / 13,3 / 28,6% di un core; ritardo dei cicli a 20 ms p99 15 / 17 / 63 ms.
-- **Giudizio: accettabile fino a 10 chiamate.** A 20 il ritardo dei cicli a 20 ms (63 ms p99) indica un event loop già sotto pressione su questo host Windows, senza ancora WebRTC.
+- [M] Sul server Linux (stesso container da 4 CPU): CPU media 17,7 / 26,6 / 38,3% di un core; ritardo dei cicli a 20 ms p99 1,8 / 6,0 / 10,1 ms; ritardo event loop p99 max 12,3 / 15,4 / 20,3 ms.
+- [M] Sullo Xeon a 2,1 GHz il codice audio usa 2,1 volte la CPU del portatile a 5 chiamate, 2,0 volte a 10 e 1,3 volte a 20, ma con tempi più regolari: a 20 chiamate i cicli a 20 ms restano entro 10,1 ms (p99), contro 63 ms sul portatile.
+- **Giudizio: accettabile fino a 10 chiamate sul portatile e fino a 20 sul server Linux.** Sul portatile, a 20, il ritardo dei cicli a 20 ms (63 ms p99) indica un event loop già sotto pressione, senza ancora WebRTC.
 
 ### Problemi trovati durante l'esecuzione
 
@@ -197,3 +214,6 @@ Per esecuzione (Barge-in gestiti dal ponte > 0 = mitigazione `bridge.localBargeI
 6. [M] Il collegamento WebRTC impiega 9–13 s in 15 sessioni su 27 (6 su 10 a 10 chiamate).
 7. [M] Il report assegnava le chiamate dell'agente al run in base all'istante di chiusura, escludendo l'ultima chiamata di ogni run, e mescolava le sovrapposizioni dei test di carico con le prove di interruzione: corretto nel commit `97d972a`.
 8. [M] Senza mitigazione l'agente continua a parlare per ≈ 1,3 s dopo il barge-in, finché Mistral non cambia stato: mitigato nel ponte con `bridge.localBargeInMuteMs` (commit `3a5b464`), 20/20 e ≈ 1 s lato chiamante.
+9. [M] Su Linux i processi non terminano da soli. L'agente, dopo Ctrl-C, chiude il JSONL e poi resta bloccato in `process.exit(0)`; la sonda finisce il ciclo e chiude il JSONL, ma il processo resta vivo con i thread nativi di LiveKit. In entrambi i casi i dati sono completi; il processo si termina con `tmux kill-session` (SIGHUP). La stessa sonda da 1 ora sul portatile è rimasta in memoria dopo la fine. Non corretto: la causa non è diagnosticata.
+10. [M] In due avvii (2026-12-02 18:23 e 2026-12-03 08:37 UTC) l'agente sul server è rimasto collegato a 3CX senza ricevere chiamate, e il run afdf796a (11:24 UTC) è stato risposto da un'altra istanza, senza audio. [D] Con più processi registrati con lo stesso Client ID `aiagent`, 3CX consegna le chiamate a uno solo di loro: prima di ogni prova va verificato che giri un solo agente.
+11. [M] Il bot sul portatile si ferma se il portatile entra in sospensione: il run 0da48036 è stato interrotto dal Modern Standby dopo 3 minuti (10 sessioni chiuse con `audio_input_error`). Durante le prove il portatile va tenuto attivo, oppure il bot va spostato su un host sempre acceso.
