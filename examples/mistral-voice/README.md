@@ -73,7 +73,8 @@ Extra events in the agent's JSONL (not yet in `yarn report`):
 | Event | What for |
 | ----- | -------- |
 | `cascade_turn` | per reply: eager end, turn end, LLM first text, TTS first audio, speculative answers discarded, tool time |
-| `call_usage` | per call: audio seconds transcribed, LLM tokens, TTS characters, estimated cost if `pricing` is set |
+| `call_usage` | per call: audio transcribed (from the bytes sent, plus Mistral's whole-second usage), LLM tokens, TTS characters, estimated cost if `pricing` is set |
+| `preflight_check` | `yarn preflight` only: one endpoint check (server, model, timings, formats) |
 | `session_ready` | `initMs` = transcription socket, `connectMs` = speech socket, `engine: cascade` |
 
 Runs for phase 0b (agent on the Linux server, bot on an always-on host, one agent per Client ID):
@@ -87,9 +88,21 @@ yarn loadtest --scenario interruption --trials 20
 yarn loadtest --scenario concurrency --calls 5 --duration 180
 ```
 
-Not verified before the first live run: that transcription accepts 16 kHz (or 8 kHz) PCM, that the
-speech endpoint accepts the voice id used by the session, the PCM rate (24 kHz assumed from the
-documented WAV rate), and that both endpoints answer on `server: eu`.
+`yarn preflight` checks the three endpoints without the PBX, at minimal cost, on `eu` and `global`,
+and writes `results/preflight-*.jsonl` (measurements only, transcripts are compared in memory):
+
+```bash
+yarn preflight                                   # transcription 16 and 8 kHz, speech, chat; eu and global
+yarn preflight --only stt --prompt contatti.wav  # one part, another prompt
+```
+
+Checked on 2026-12-03 (3 prompts, both servers): transcription accepts 16 and 8 kHz PCM with the same
+words and sends `turn.start`, `turn.eager_end`, `turn.resume` and `turn.end`; Lorenzo is accepted by
+the realtime speech endpoint with `voxtral-mini-tts-3`; `pcm` is float32 at 24 kHz (WAV header 24000 Hz);
+one `speech.audio.done` per flush, and the connection is reusable after it; function calling works.
+**All three endpoints answer on `eu`** (only the managed voice sessions do not). Transcription usage
+(`prompt_audio_seconds`) comes in whole seconds, so `call_usage.sttAudioMs` is measured from the bytes sent.
+A service-account key is checked only when `MISTRAL_SA_API_KEY` is set.
 
 ## Requirements
 
@@ -206,6 +219,7 @@ If the agent and the bot run on different hosts, copy both `results/` directorie
 | `src/audio/*` | Resampler (polyphase FIR), framer, energy VAD, PCM helpers |
 | `src/loadtest/*` | Synthetic caller: outbound calls, scenarios, WAV prompts |
 | `src/probe/*` | Availability probe |
+| `src/preflight/*` | Cascade endpoint checks without the PBX (`yarn preflight`) |
 | `src/bench/*` | Offline benchmark of the audio path |
 | `src/report/*` | JSONL → `docs/poc-results.md` |
 | `src/metrics/*` | Events, JSONL recorder, process sampler, statistics |

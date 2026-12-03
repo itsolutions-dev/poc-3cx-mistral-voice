@@ -161,8 +161,10 @@ export interface CallUsageEvent {
     callId: string;
     engine: 'cascade';
     durationMs: number;
-    /** Caller audio sent to transcription. */
+    /** Caller audio sent to transcription, measured from the bytes sent. */
     sttAudioMs: number;
+    /** Transcription usage reported by Mistral at the end of the stream (whole seconds); absent if it did not arrive. */
+    sttUsageAudioSeconds?: number;
     llmRequests: number;
     llmPromptTokens: number;
     llmCompletionTokens: number;
@@ -185,6 +187,26 @@ export interface AvailabilityProbeEvent {
     errorStage?: 'init' | 'connect' | 'agent_ready' | 'close';
     errorCode?: string;
     errorMessage?: string;
+}
+
+/**
+ * `yarn preflight`: one check of a cascade endpoint without the PBX. `details`
+ * holds measurements only (ms, counts, rates, flags), never transcript text.
+ */
+export interface PreflightCheckEvent {
+    type: 'preflight_check';
+    ts: number;
+    check: 'stt' | 'tts' | 'tts_wav' | 'llm' | 'llm_tool';
+    server: string;
+    /** Which key was used: the user's own, or a service-account key. */
+    key: 'user' | 'service_account';
+    model: string;
+    ok: boolean;
+    /** The check was not run (e.g. no service-account key given). */
+    skipped?: boolean;
+    errorStage?: string;
+    errorMessage?: string;
+    details: Record<string, number | string | boolean | null>;
 }
 
 export interface HostInfoEvent {
@@ -223,6 +245,7 @@ export type MetricEvent =
     | CascadeTurnEvent
     | CallUsageEvent
     | AvailabilityProbeEvent
+    | PreflightCheckEvent
     | BenchResultEvent
     | HostInfoEvent;
 

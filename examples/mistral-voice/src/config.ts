@@ -182,6 +182,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): PocConfig {
 
 export type SecretName = 'MISTRAL_API_KEY' | 'TCX_AGENT_APP_SECRET' | 'TCX_BOT_APP_SECRET';
 
+/** An optional secret (e.g. MISTRAL_SA_API_KEY for `yarn preflight`): undefined when not set. */
+export function optionalSecret(name: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+    const value = env[name];
+    return value === undefined || value.trim() === '' ? undefined : value;
+}
+
 export function requireSecret(name: SecretName, env: NodeJS.ProcessEnv = process.env): string {
     const value = env[name];
     if (value === undefined || value.trim() === '') {

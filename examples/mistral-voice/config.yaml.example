@@ -15,7 +15,8 @@ engine: managed
 
 mistral:
   server: eu                 # eu = api.eu.mistral.ai, global = api.mistral.ai, us = api.us.mistral.ai
-                             # (2026-12-02: eu returned 404 on /v1/audio/sessions, global works)
+                             # (2026-12-02: eu returned 404 on /v1/audio/sessions, global works;
+                             #  2026-12-03: the cascade endpoints work on eu, see yarn preflight)
   instructions: |
     Sei l'assistente telefonico di IT Solutions. Rispondi in italiano, in modo cordiale e conciso.
     Se il chiamante chiede una descrizione dettagliata dei servizi, rispondi con almeno quattro o cinque frasi.
@@ -36,7 +37,7 @@ mistral:
 cascade:
   stt:
     model: voxtral-mini-transcribe-realtime-3
-    sampleRate: 16000          # 8000 sends 3CX audio as is (support not documented), 16000 upsamples x2
+    sampleRate: 16000          # 8000 sends 3CX audio as is, 16000 upsamples x2 (both accepted, same words: preflight 2026-12-03)
     targetStreamingDelayMs: 240  # 80-2400: lower = faster words, less accurate
     turnDetection: {}          # provider defaults: startThreshold 0.5, eagerEndThreshold 0.5,
                                # endThreshold 0.33, minSilenceMs 500, endTimeoutMs 3000
@@ -48,7 +49,7 @@ cascade:
     maxTokens: 300
   tts:
     # model: voxtral-mini-tts-3   # defaults to mistral.tts.model
-    sampleRate: 24000          # raw float32 PCM rate of the realtime speech endpoint
+    sampleRate: 24000          # raw float32 PCM rate of the realtime speech endpoint (verified 2026-12-03)
     streamingMode: responsive
   fakeTool:                    # a function with a fixed delay, to measure a turn with a tool call
     enabled: false
