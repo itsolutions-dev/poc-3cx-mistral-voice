@@ -50,6 +50,11 @@ const cascadeSchema = z.object({
         maxTokens: z.number().int().positive().default(300),
         /** Appended to mistral.instructions: the reply is spoken, not read. */
         phoneStyle: z.string().default('Stai parlando al telefono: rispondi in frasi brevi e in testo semplice, senza elenchi, markdown, emoji o abbreviazioni.'),
+        /**
+         * Appended after phoneStyle: what the agent cannot do. Without it the model promised a
+         * female assistant and then answered with the same voice as "Lisa" (call of 2026-12-03).
+         */
+        limits: z.string().default("Sei l'unico assistente di questa chiamata e la tua voce non si può cambiare: non puoi passare la chiamata ad altri assistenti o operatori, cambiare voce o nome, né fare cose per cui non hai una funzione. Se te lo chiedono, spiega con gentilezza che non è possibile e offri il tuo aiuto."),
         /** Conversation messages kept (system prompt excluded). */
         maxHistoryMessages: z.number().int().positive().default(24),
     }).prefault({}),

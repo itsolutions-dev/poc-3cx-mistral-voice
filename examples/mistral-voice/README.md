@@ -73,6 +73,9 @@ Caller ── 3CX ── bridge ─┬─ realtime transcription (WebSocket, 16 
   no words, and after 3 s in any case.
   `bridge.localBargeInDbfs` (e.g. -35) sets the level a voice must reach for the local barge-in, so a
   distant voice does not pause the agent; `call_ended.inLevelHistDbfs` shows the caller levels to set it.
+- The system prompt is `mistral.instructions` + `cascade.llm.phoneStyle` + `cascade.llm.limits`. The
+  last says the agent cannot transfer the call or change voice or name: without it the model promised
+  a female assistant and answered with the same voice (call of 2026-12-03).
 - Speculative answers are compared with the final transcript on their words only (Voxtral often sends
   the final punctuation after the eager end), and restarted as soon as a word arrives after it.
 - Tools run only after `turn.end`. `cascade.fakeTool` adds one function with a fixed delay and an

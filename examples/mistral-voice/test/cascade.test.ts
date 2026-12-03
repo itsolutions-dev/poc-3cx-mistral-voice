@@ -388,6 +388,7 @@ describe('CascadeEngine', () => {
         await waitFor(() => t.tts().generations.length === 2);
         expect(t.tts().generations[1]).toBe('Siamo aperti dalle 9.');
         expect(llm.requests[0]?.at(-1)).toEqual({ role: 'user', content: 'Quali orari?' });
+        expect(llm.requests[0]?.[0]?.content).toContain('non puoi passare la chiamata');
         await waitFor(() => t.recorder.ofType('cascade_turn').length === 1);
         await waitFor(() => t.sink.bytes > 0);
 

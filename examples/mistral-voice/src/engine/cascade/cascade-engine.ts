@@ -549,7 +549,7 @@ class CascadeCall {
 
     private buildMessages(reply: Reply): ChatMessage[] {
         const welcome = this.welcomeSpoken === null ? '' : `\n\nHai già salutato il cliente dicendo: "${this.welcomeSpoken}"`;
-        const system: ChatMessage = { role: 'system', content: `${this.deps.settings.instructions}\n\n${this.cfg.llm.phoneStyle}${welcome}` };
+        const system: ChatMessage = { role: 'system', content: `${this.deps.settings.instructions}\n\n${this.cfg.llm.phoneStyle} ${this.cfg.llm.limits}${welcome}` };
         // A speculative reply's user message is not in the history yet.
         const pendingUser: ChatMessage[] = reply.confirmed || reply.userText === null ? [] : [{ role: 'user', content: reply.userText }];
         return [system, ...this.history, ...pendingUser, ...reply.messages];

@@ -51,6 +51,7 @@ cascade:
     # model: mistral-small-2603   # defaults to mistral.llmModel
     temperature: 0.3
     maxTokens: 300
+    # limits: "..."            # appended to the system prompt: no transfer, no other voice or name (see src/config.ts)
   tts:
     # model: voxtral-mini-tts-3   # defaults to mistral.tts.model
     sampleRate: 24000          # raw float32 PCM rate of the realtime speech endpoint (verified 2026-12-03)
