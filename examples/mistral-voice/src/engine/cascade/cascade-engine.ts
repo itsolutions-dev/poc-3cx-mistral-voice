@@ -692,7 +692,8 @@ class CascadeCall {
 
     private recordUsage(durationMs: number): void {
         const u = this.usage;
-        const sttAudioMs = u.sttAudioSeconds !== null ? u.sttAudioSeconds * 1000 : (u.sttBytes / 2 / this.cfg.stt.sampleRate) * 1000;
+        // Measured from what was sent: the provider's usage is in whole seconds.
+        const sttAudioMs = (u.sttBytes / 2 / this.cfg.stt.sampleRate) * 1000;
         const ttsAudioMs = (u.ttsSamples / this.cfg.tts.sampleRate) * 1000;
         const event: CallUsageEvent = {
             type: 'call_usage',
@@ -707,6 +708,7 @@ class CascadeCall {
             ttsChars: u.ttsChars,
             ttsAudioMs: round2(ttsAudioMs),
         };
+        if (u.sttAudioSeconds !== null) event.sttUsageAudioSeconds = u.sttAudioSeconds;
         const p = this.deps.pricing;
         if (p !== undefined) {
             event.estimatedCost = round6(

@@ -164,7 +164,8 @@ class FakeStt implements SttStream {
         return Promise.resolve();
     }
     end(): Promise<void> {
-        this.queue.push({ kind: 'done', audioSeconds: 1.5 });
+        // Mistral reports whole seconds (preflight 2026-12-03: 4 s for 4.1-4.7 s sent).
+        this.queue.push({ kind: 'done', audioSeconds: 1 });
         return Promise.resolve();
     }
     close(): Promise<void> {
@@ -365,7 +366,11 @@ describe('CascadeEngine', () => {
         expect(turn).toMatchObject({ turn: 1, startedOn: 'eager_end', speculativeDiscarded: 0, cancelled: false, userChars: 12, agentChars: 21 });
         expect(turn?.ttsFirstAudioAt).not.toBeNull();
         expect(t.recorder.ofType('session_ready')[0]).toMatchObject({ engine: 'cascade', serverHost: 'api.mistral.ai' });
-        expect(t.recorder.ofType('call_usage')[0]).toMatchObject({ sttAudioMs: 1500, llmRequests: 1, llmPromptTokens: 40, llmCompletionTokens: 6, ttsChars: 32 });
+        const usage = t.recorder.ofType('call_usage')[0];
+        expect(usage).toMatchObject({ sttUsageAudioSeconds: 1, llmRequests: 1, llmPromptTokens: 40, llmCompletionTokens: 6, ttsChars: 32 });
+        // Audio sent is measured from the bytes (16-bit at 16 kHz), not from the provider's whole seconds.
+        expect(usage?.sttAudioMs).not.toBe(1000);
+        expect(usage?.sttAudioMs).toBeCloseTo((t.stt.audioBytes / 2 / 16_000) * 1000, 1);
         expect(t.tts().closed).toBe(true);
     });
 
