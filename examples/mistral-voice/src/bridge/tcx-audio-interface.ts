@@ -2,6 +2,8 @@ import type { AudioInterface } from '@mistralai/mistralai/extra/voice-agents/ind
 import { PcmFramer } from '../audio/framer.ts';
 import { FRAME_MS, TCX_FRAME_SAMPLES, bytesToInt16, int16ToBuffer, int16ToBytes, rmsDbfs } from '../audio/pcm.ts';
 import { createDownsampler, createUpsampler } from '../audio/resampler.ts';
+import { EnergyVad } from '../audio/vad.ts';
+import type { VadOptions } from '../audio/vad.ts';
 import type { Resampler } from '../audio/resampler.ts';
 import type { Clock } from '../metrics/clock.ts';
 import { LevelHistogram } from '../metrics/level-histogram.ts';
@@ -38,6 +40,12 @@ export interface TcxAudioInterfaceOptions {
      * when the provider starts a new answer (`unmute()`). 0 disables it.
      */
     localBargeInMuteMs: number;
+    /**
+     * Own VAD for the local barge-in (bridge.localBargeInDbfs): a caller voice must reach this level to
+     * stop the agent, so a distant voice does not. Absent: the measurement VAD decides, as in phase 0.
+     * The measurement itself (meter) always uses the measurement VAD.
+     */
+    localBargeInVad?: VadOptions | undefined;
     /** Caller audio kept while the provider is not consuming (e.g. before the agent joins). */
     maxInputBacklogMs: number;
     /** Provider input rate / 8 kHz (6 = 48 kHz, the Mistral voice session; 2 = 16 kHz; 1 = no resampling). Default 6. */
@@ -90,7 +98,12 @@ export class TcxAudioInterface implements AudioInterface {
     private downIdle = true;
     private muteUntil = 0;
     private lastAudibleAt: number | null = null;
+    /** Last audible frame actually delivered to 3CX (not muted): what the caller hears. */
+    private lastHeardAt: number | null = null;
+    private readonly localVad: EnergyVad | null;
+    private localBargeInHandler: ((at: number) => void) | null = null;
     private readonly levels = new LevelHistogram();
+    private readonly inLevels = new LevelHistogram();
     private readonly stats: AudioStats = { framesOut: 0, framesDroppedSilent: 0, framesDroppedGate: 0, outputOverflows: 0, inputFramesDropped: 0, localBargeIns: 0 };
 
     constructor(opts: TcxAudioInterfaceOptions) {
@@ -98,6 +111,7 @@ export class TcxAudioInterface implements AudioInterface {
         this.up = createUpsampler(opts.inputRatio ?? 6);
         this.down = createDownsampler(opts.outputRatio ?? 6);
         this.maxQueuedFrames = Math.max(1, Math.ceil(opts.maxInputBacklogMs / FRAME_MS));
+        this.localVad = opts.localBargeInVad === undefined ? null : new EnergyVad(opts.localBargeInVad);
     }
 
     get audioStats(): Readonly<AudioStats> {
@@ -107,6 +121,19 @@ export class TcxAudioInterface implements AudioInterface {
     /** Distribution of agent frame levels (dBFS, 5 dB bins), to check `outputSilenceDbfs`. */
     get outputLevels(): Record<string, number> {
         return this.levels.toJSON();
+    }
+
+    /** Distribution of caller frame levels (dBFS, 5 dB bins), to choose `bridge.localBargeInDbfs`. */
+    get inputLevels(): Record<string, number> {
+        return this.inLevels.toJSON();
+    }
+
+    /**
+     * An engine that can pause its own speech (cascade) handles the local barge-in itself:
+     * the bridge then only clears the 3CX buffer and calls `handler`, without muting.
+     */
+    setLocalBargeInHandler(handler: (at: number) => void): void {
+        this.localBargeInHandler = handler;
     }
 
     async start(): Promise<void> {
@@ -142,6 +169,7 @@ export class TcxAudioInterface implements AudioInterface {
         // The meter sees what reaches 3CX: a muted frame is silence for the caller.
         this.opts.meter.onOutputFrame(now, audible && !muted);
         if (audible) this.lastAudibleAt = now;
+        if (audible && !muted) this.lastHeardAt = now;
 
         const inPause = this.lastAudibleAt !== null && now - this.lastAudibleAt < this.opts.silenceHangoverMs;
         if (!audible && !inPause && this.opts.dropSilentFrames) {
@@ -172,6 +200,11 @@ export class TcxAudioInterface implements AudioInterface {
         if (this.opts.postInterruptMuteMs > 0) this.muteUntil = Math.max(this.muteUntil, at + this.opts.postInterruptMuteMs);
     }
 
+    /** Drops what is queued in 3CX, without muting (the cascade engine pauses its own speech). */
+    clearOutput(): void {
+        this.opts.sink.clear();
+    }
+
     /** The agent started a new utterance: lift any post-interruption mute. */
     unmute(): void {
         this.muteUntil = 0;
@@ -197,11 +230,10 @@ export class TcxAudioInterface implements AudioInterface {
                 for (const frame of this.framer.push(bytes)) {
                     // Timestamped on arrival, independently of when the provider consumes it.
                     const now = this.opts.clock.now();
-                    if (this.opts.meter.onInboundFrame(frame, now) && this.opts.localBargeInMuteMs > 0) {
-                        this.stats.localBargeIns++;
-                        this.opts.sink.clear();
-                        this.muteUntil = Math.max(this.muteUntil, now + this.opts.localBargeInMuteMs);
-                    }
+                    const measuredBargeIn = this.opts.meter.onInboundFrame(frame, now);
+                    this.inLevels.add(rmsDbfs(frame));
+                    const bargeIn = this.localVad === null ? measuredBargeIn : this.ownBargeIn(frame, now);
+                    if (bargeIn && this.opts.localBargeInMuteMs > 0) this.localBargeIn(now);
                     this.queue.push(frame);
                     if (this.queue.length > this.maxQueuedFrames) {
                         this.queue.shift();
@@ -217,6 +249,21 @@ export class TcxAudioInterface implements AudioInterface {
             this.inputEnded = true;
             this.notify();
         }
+    }
+
+    /** Caller speech at or above `localBargeInVad.thresholdDbfs` while the caller can hear the agent. */
+    private ownBargeIn(frame: Int16Array, now: number): boolean {
+        const transition = this.localVad?.push(frame, now);
+        if (transition?.kind !== 'speech_start') return false;
+        return this.lastHeardAt !== null && transition.at - this.lastHeardAt < this.opts.silenceHangoverMs;
+    }
+
+    /** Barge-in heard by the bridge: clear 3CX, then let the engine pause or mute for a while. */
+    private localBargeIn(at: number): void {
+        this.stats.localBargeIns++;
+        this.opts.sink.clear();
+        if (this.localBargeInHandler !== null) this.localBargeInHandler(at);
+        else this.muteUntil = Math.max(this.muteUntil, at + this.opts.localBargeInMuteMs);
     }
 
     /** Avoid filtering the next utterance with stale history. */

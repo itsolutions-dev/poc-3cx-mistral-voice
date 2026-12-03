@@ -60,6 +60,16 @@ const cascadeSchema = z.object({
         sampleRate: sampleRateSchema.default(24000),
         streamingMode: z.enum(['responsive', 'long_form']).default('responsive'),
     }).prefault({}),
+    /**
+     * Barge-in while the agent speaks: the speech is paused at once and cancelled only when
+     * the transcription confirms it with words; otherwise it resumes where it stopped.
+     */
+    bargeIn: z.object({
+        /** Words needed to cancel an answer the caller was hearing (1 word, e.g. "sì", is not an interruption). */
+        minWords: z.number().int().min(1).default(2),
+        /** With no turn from the transcription (only the local VAD heard something), resume after this long. */
+        resumeAfterMs: z.number().int().min(0).default(1500),
+    }).prefault({}),
     /** A function with a fixed delay, to measure a turn that calls a tool. */
     fakeTool: z.object({
         enabled: z.boolean().default(false),
@@ -108,6 +118,12 @@ export const configSchema = z.object({
         postInterruptMuteMs: z.number().int().min(0).default(0),
         /** >0: on a barge-in heard by the local VAD, clear the 3CX buffer and mute the agent for up to this long. */
         localBargeInMuteMs: z.number().int().min(0).default(0),
+        /**
+         * Level (dBFS) a caller voice must reach to count as a local barge-in; quieter, distant voices
+         * do not stop the agent. Absent: the measurement VAD (vad.thresholdDbfs) decides, as in phase 0.
+         * Applies to both engines; the measurement is not affected.
+         */
+        localBargeInDbfs: z.number().max(0).optional(),
         /** Caller audio kept while Mistral is not consuming it yet (before the agent joins). Older audio is dropped. */
         maxInputBacklogMs: z.number().int().positive().default(200),
         /** How long after a barge-in we wait for the agent to go silent before giving up on the trial. */

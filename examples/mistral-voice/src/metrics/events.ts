@@ -88,6 +88,8 @@ export interface CallEndedEvent {
     outFrameGapMaxMs?: number;
     /** Agent side only: agent frame levels, 5 dB bins keyed by lower edge ("zero" = all-zero frames). */
     outLevelHistDbfs?: Record<string, number>;
+    /** Agent side only: caller frame levels, same bins (absent in files before 2026-12-03). */
+    inLevelHistDbfs?: Record<string, number>;
     /** Agent side only: output buffer overflows (writer buffer above the configured cap). */
     outputOverflows?: number;
     /** Agent side only: caller frames dropped because the provider was not consuming (mostly before the agent joined). */
@@ -146,12 +148,38 @@ export interface CascadeTurnEvent {
     ttsFirstAudioAt: number | null;
     /** Speculative answers discarded because the caller went on (`turn.resume`) or said more. */
     speculativeDiscarded: number;
+    /** ...of which after a `turn.resume` (absent before 2026-12-03 evening). */
+    specDiscardedResume?: number;
+    /** ...of which because the words changed after the eager end (restarted or not reused). */
+    specDiscardedText?: number;
     toolCalls: number;
     toolMs: number;
     /** The reply was cut by a barge-in or the end of the call. */
     cancelled: boolean;
     userChars: number;
     agentChars: number;
+}
+
+/**
+ * Cascade engine only: a possible barge-in. The reply is paused at `at`; after
+ * `decidedMs` it is cancelled (the transcription confirmed words) or resumed
+ * (background voice, noise, a one-word backchannel).
+ */
+export interface CascadeBargeInEvent {
+    type: 'cascade_barge_in';
+    ts: number;
+    callId: string;
+    at: number;
+    /** local: the bridge's VAD heard the caller; stt: the transcription opened a turn. */
+    source: 'local' | 'stt';
+    /** The caller could hear the reply when it was paused. */
+    audible: boolean;
+    /** The transcription opened a turn while the reply was paused. */
+    sttTurn: boolean;
+    outcome: 'cancelled' | 'resumed' | 'replaced' | 'call_ended';
+    /** Words transcribed in the caller's turn when it was decided. */
+    words: number;
+    decidedMs: number;
 }
 
 /** Cascade engine only: consumption of one call, the input of the cost per minute. */
@@ -243,6 +271,7 @@ export type MetricEvent =
     | TurnLatencyEvent
     | InterruptionEvent
     | CascadeTurnEvent
+    | CascadeBargeInEvent
     | CallUsageEvent
     | AvailabilityProbeEvent
     | PreflightCheckEvent

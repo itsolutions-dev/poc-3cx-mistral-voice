@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { VadOptions } from '../src/audio/vad.ts';
 import { AGENT_FRAME_SAMPLES, TCX_FRAME_SAMPLES, int16ToBuffer } from '../src/audio/pcm.ts';
 import { AgentCallMeter } from '../src/bridge/agent-call-meter.ts';
 import { TcxAudioInterface } from '../src/bridge/tcx-audio-interface.ts';
@@ -127,7 +128,7 @@ function source(chunks: Uint8Array[]): PcmSource {
 function makeInterface(
     sink: FakeSink,
     chunks: Uint8Array[] = [],
-    opts: Partial<{ postInterruptMuteMs: number; localBargeInMuteMs: number; maxOutputBufferMs: number; maxInputBacklogMs: number; meter: AgentCallMeter }> = {},
+    opts: Partial<{ postInterruptMuteMs: number; localBargeInMuteMs: number; maxOutputBufferMs: number; maxInputBacklogMs: number; meter: AgentCallMeter; localBargeInVad: VadOptions }> = {},
 ) {
     let now = 0;
     const clock = { now: () => now };
@@ -143,6 +144,7 @@ function makeInterface(
         postInterruptMuteMs: opts.postInterruptMuteMs ?? 0,
         localBargeInMuteMs: opts.localBargeInMuteMs ?? 0,
         maxInputBacklogMs: opts.maxInputBacklogMs ?? 200,
+        localBargeInVad: opts.localBargeInVad,
     });
     return { audio, setNow: (t: number) => { now = t; } };
 }
@@ -389,5 +391,58 @@ describe('mistral session helpers', () => {
         expect(serverHost('wss://media.eu.example:443/rtc')).toBe('media.eu.example');
         expect(serverHost('wss://media.eu.example:7881/rtc')).toBe('media.eu.example:7881');
         expect(serverHost('not a url')).toBe('invalid-url');
+    });
+});
+
+describe('local barge-in: own level threshold and engine handler', () => {
+    /** About -38 dBFS: above the measurement VAD (-40 in these tests), below a -30 dBFS barge-in threshold. */
+    const MID = Int16Array.from({ length: TCX_FRAME_SAMPLES }, (_, i) => (i % 2 === 0 ? 413 : -413));
+    const speech = (frame: Int16Array): Buffer => Buffer.concat([int16ToBuffer(frame), int16ToBuffer(frame), int16ToBuffer(frame)]);
+    const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 5));
+    const strictVad: VadOptions = { thresholdDbfs: -30, minSpeechMs: 40, hangoverMs: 100, frameMs: 20 };
+
+    async function run(caller: Buffer, opts: { localBargeInVad?: VadOptions; handler?: (at: number) => void } = {}) {
+        const sink = new FakeSink();
+        const recorder = new MemoryRecorder();
+        const iface = makeInterface(sink, [caller], { meter: meter(recorder), localBargeInMuteMs: 2000, ...(opts.localBargeInVad ? { localBargeInVad: opts.localBargeInVad } : {}) });
+        if (opts.handler) iface.audio.setLocalBargeInHandler(opts.handler);
+        await iface.audio.outputAudio(speech48); // agent audible at 0
+        await iface.audio.start();
+        await tick();
+        return { sink, recorder, ...iface };
+    }
+
+    it('without its own threshold, follows the measurement VAD (phase-0 behaviour)', async () => {
+        const { audio } = await run(speech(MID));
+        expect(audio.audioStats.localBargeIns).toBe(1);
+    });
+
+    it('with localBargeInDbfs, ignores a voice below it while the meter still measures it', async () => {
+        const { audio, sink, recorder, setNow } = await run(speech(MID), { localBargeInVad: strictVad });
+        expect(audio.audioStats.localBargeIns).toBe(0);
+        expect(sink.clears).toBe(0);
+        setNow(3500);
+        await audio.outputAudio(silence48);
+        expect(recorder.ofType('interruption')).toHaveLength(1); // the measurement is unchanged
+    });
+
+    it('with localBargeInDbfs, still reacts to a voice above it', async () => {
+        const { audio } = await run(speech(LOUD), { localBargeInVad: strictVad });
+        expect(audio.audioStats.localBargeIns).toBe(1);
+    });
+
+    it('with an engine handler, clears 3CX and calls the handler instead of muting', async () => {
+        const calls: number[] = [];
+        const { audio, sink, setNow } = await run(speech(LOUD), { handler: (at) => calls.push(at) });
+        expect(calls).toHaveLength(1);
+        expect(sink.clears).toBe(1);
+        setNow(500);
+        await audio.outputAudio(speech48);
+        expect(audio.audioStats).toMatchObject({ framesDroppedGate: 0, localBargeIns: 1 });
+    });
+
+    it('records the level distribution of the caller audio', async () => {
+        const { audio } = await run(speech(LOUD));
+        expect(audio.inputLevels['-15']).toBe(3); // ±8000 square wave = -12.3 dBFS
     });
 });

@@ -60,6 +60,7 @@ export async function runAgentCall(deps: AgentCallDeps): Promise<void> {
         postInterruptMuteMs: deps.bridge.postInterruptMuteMs,
         localBargeInMuteMs: deps.bridge.localBargeInMuteMs,
         maxInputBacklogMs: deps.bridge.maxInputBacklogMs,
+        localBargeInVad: deps.bridge.localBargeInDbfs === undefined ? undefined : { ...deps.vad, thresholdDbfs: deps.bridge.localBargeInDbfs, frameMs: FRAME_MS },
         inputRatio: engine.inputRatio,
         outputRatio: engine.outputRatio,
     });
@@ -103,6 +104,7 @@ export async function runAgentCall(deps: AgentCallDeps): Promise<void> {
             localBargeIns: stats.localBargeIns,
             outFrameGapMaxMs: meter.outFrameGapMaxMs,
             outLevelHistDbfs: audio.outputLevels,
+            inLevelHistDbfs: audio.inputLevels,
         });
         log.info({ reason: endReason, engine: engine.name }, 'call ended');
     }
