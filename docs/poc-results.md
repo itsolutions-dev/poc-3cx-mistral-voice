@@ -1,16 +1,18 @@
 # Risultati del prototipo 3CX ↔ Mistral Voice
 
-> File generato da `yarn report` (examples/mistral-voice) il 2026-12-03T08:13:06.255Z.
+> File generato da `yarn report` (examples/mistral-voice) il 2026-12-03T11:16:53.799Z.
 > Non modificare a mano le tabelle: rigenerarle dai file JSONL. Le conclusioni vanno nella sezione finale.
 
-Fonti: 12 file JSONL, 4541 eventi (process_sample: 3419; turn_latency: 665; availability_probe: 156; interruption: 92; call_started: 68; call_ended: 68; session_ready: 28; call_error: 18; host_info: 12; run_marker: 12; bench_result: 3).
+Fonti: 15 file JSONL, 6227 eventi (process_sample: 5099; turn_latency: 665; availability_probe: 156; interruption: 92; call_started: 68; call_ended: 68; session_ready: 28; call_error: 18; host_info: 15; run_marker: 12; bench_result: 6).
 
 ## Host di misura
 
 | Processo | CPU | Core logici | RAM | Sistema | Node |
 |---|---|---|---|---|---|
 | agent | 12th Gen Intel(R) Core(TM) i9-12900HK | 20 | 32439 MB | win32 10.0.26300 | v26.13.0 |
+| agent | Intel(R) Xeon(R) Silver 4208 CPU @ 2.10GHz | 16 | 15973 MB | linux 6.12.115+deb13.1-amd64 | v24.23.0 |
 | bench | 12th Gen Intel(R) Core(TM) i9-12900HK | 20 | 32439 MB | win32 10.0.26300 | v26.13.0 |
+| bench | Intel(R) Xeon(R) Silver 4208 CPU @ 2.10GHz | 16 | 15973 MB | linux 6.12.115+deb13.1-amd64 | v24.23.0 |
 | bot | 12th Gen Intel(R) Core(TM) i9-12900HK | 20 | 32439 MB | win32 10.0.26300 | v26.13.0 |
 | probe | 12th Gen Intel(R) Core(TM) i9-12900HK | 20 | 32439 MB | win32 10.0.26300 | v26.13.0 |
 | probe | Intel(R) Xeon(R) Silver 4208 CPU @ 2.10GHz | 16 | 15973 MB | linux 6.12.115+deb13.1-amd64 | v24.23.0 |
@@ -90,11 +92,14 @@ Per esecuzione (Barge-in gestiti dal ponte > 0 = mitigazione `bridge.localBargeI
 
 ## Benchmark offline del percorso audio del ponte
 
-| Chiamate simulate | Durata | CPU media / max (% di un core) | RSS max | Ritardo event loop p99 max | Ritardo dei cicli a 20 ms (p99) |
-|---|---|---|---|---|---|
-| 5 | 30 s | 8.4 / 58.6 | 72 MB | 24.7 ms | 15.1 ms |
-| 10 | 30 s | 13.3 / 66.8 | 76 MB | 29.3 ms | 16.6 ms |
-| 20 | 30 s | 28.6 / 69.4 | 93 MB | 51.5 ms | 63.1 ms |
+| Host | Chiamate simulate | Durata | CPU media / max (% di un core) | RSS max | Ritardo event loop p99 max | Ritardo dei cicli a 20 ms (p99) |
+|---|---|---|---|---|---|---|
+| 12th Gen Intel(R) Core(TM) i9-12900HK (win32) | 5 | 30 s | 8.4 / 58.6 | 72 MB | 24.7 ms | 15.1 ms |
+| Intel(R) Xeon(R) Silver 4208 CPU @ 2.10GHz (linux) | 5 | 30 s | 17.7 / 39.0 | 97 MB | 12.3 ms | 1.8 ms |
+| 12th Gen Intel(R) Core(TM) i9-12900HK (win32) | 10 | 30 s | 13.3 / 66.8 | 76 MB | 29.3 ms | 16.6 ms |
+| Intel(R) Xeon(R) Silver 4208 CPU @ 2.10GHz (linux) | 10 | 30 s | 26.6 / 40.3 | 105 MB | 15.4 ms | 6.0 ms |
+| 12th Gen Intel(R) Core(TM) i9-12900HK (win32) | 20 | 30 s | 28.6 / 69.4 | 93 MB | 51.5 ms | 63.1 ms |
+| Intel(R) Xeon(R) Silver 4208 CPU @ 2.10GHz (linux) | 20 | 30 s | 38.3 / 61.0 | 124 MB | 20.3 ms | 10.1 ms |
 
 ## Conclusioni
 
