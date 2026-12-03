@@ -73,9 +73,15 @@ Caller ── 3CX ── bridge ─┬─ realtime transcription (WebSocket, 16 
   no words, and after 3 s in any case.
   `bridge.localBargeInDbfs` (e.g. -35) sets the level a voice must reach for the local barge-in, so a
   distant voice does not pause the agent; `call_ended.inLevelHistDbfs` shows the caller levels to set it.
-- The system prompt is `mistral.instructions` + `cascade.llm.phoneStyle` + `cascade.llm.limits`. The
-  last says the agent cannot transfer the call or change voice or name: without it the model promised
-  a female assistant and answered with the same voice (call of 2026-12-03).
+- The system prompt is `mistral.instructions` + `cascade.llm.phoneStyle` + `cascade.llm.limits` + the
+  current date and time (`cascade.llm.timeZone`, Europe/Rome), rewritten at each request. `limits` says
+  the agent cannot transfer the call or change voice or name: without it the model promised a female
+  assistant and answered with the same voice (call of 2026-12-03); without the date it said it was 2023.
+- The agent hangs up. `cascade.endCall` gives the model a function (`termina_chiamata`) to call once
+  the caller says goodbye; the call is dropped `afterSpeechMs` after the goodbye has been played
+  (`call_ended.reason: agent_hangup`). A barge-in that cancels the goodbye keeps the call open.
+  `cascade.idle`: after 20 s of silence the agent asks "È ancora in linea?", after 15 s more it says
+  goodbye and hangs up (`idle_hangup`). The load-test bot never waits that long (`answerTimeoutMs` 15 s).
 - Speculative answers are compared with the final transcript on their words only (Voxtral often sends
   the final punctuation after the eager end), and restarted as soon as a word arrives after it.
 - Tools run only after `turn.end`. `cascade.fakeTool` adds one function with a fixed delay and an

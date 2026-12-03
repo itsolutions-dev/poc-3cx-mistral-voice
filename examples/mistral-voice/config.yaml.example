@@ -52,6 +52,15 @@ cascade:
     temperature: 0.3
     maxTokens: 300
     # limits: "..."            # appended to the system prompt: no transfer, no other voice or name (see src/config.ts)
+    # timeZone: Europe/Rome    # current date and time written in the system prompt at each request
+  endCall:                     # function the model calls to hang up after the goodbye
+    enabled: true
+    # name: termina_chiamata
+    # goodbye: Arrivederci.    # spoken if the model hangs up without a word
+    afterSpeechMs: 800         # drop the call this long after the goodbye has been played
+  idle:                        # caller silent (gone, or forgot the call)
+    promptAfterMs: 20000       # ask "È ancora in linea?" after this silence; 0 = never hang up for silence
+    hangupAfterMs: 15000       # then say goodbye and hang up after this further silence
   tts:
     # model: voxtral-mini-tts-3   # defaults to mistral.tts.model
     sampleRate: 24000          # raw float32 PCM rate of the realtime speech endpoint (verified 2026-12-03)

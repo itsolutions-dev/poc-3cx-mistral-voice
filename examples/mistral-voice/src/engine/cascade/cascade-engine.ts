@@ -24,6 +24,8 @@ export interface CascadeEngineDeps {
     pricing?: PricingConfig | undefined;
     /** Shown in session_ready.serverHost (the realtime endpoints have no per-session media host). */
     serverHost: string;
+    /** Date and time written in the system prompt; defaults to the system clock. */
+    wallClock?: (() => Date) | undefined;
 }
 
 /** Tool rounds per reply (a tool result can ask for another tool). */
@@ -43,6 +45,10 @@ const LATE_TEXT_MS = 600;
 const LATE_TURN_SETTLE_MS = 400;
 /** How often a paused reply checks whether it can resume. */
 const HOLD_CHECK_MS = 100;
+/** How often the caller's silence is checked (cascade.idle). */
+const IDLE_CHECK_MS = 250;
+/** How often a goodbye is checked for the end of its audio. */
+const HANGUP_CHECK_MS = 50;
 /**
  * A reply with this little audio left is ending: a short answer over its tail ("Sì.") is a
  * new turn, not a backchannel (the agent often ends with a question).
@@ -93,6 +99,8 @@ interface Reply {
     cancelled: boolean;
     /** cascade_turn already written. */
     recorded: boolean;
+    /** Hang up once this reply has been played (end reason), unless it is interrupted. */
+    hangupAfter: string | null;
     metrics: {
         startedOn: 'eager_end' | 'end';
         eagerEndAt: number | null;
@@ -143,6 +151,15 @@ class CascadeCall {
     private ending = false;
     private welcomeSpoken: string | null = null;
     private fatal: ((reason: string) => void) | null = null;
+    /** Ends the conversation from the agent side (goodbye played). */
+    private endCall: ((reason: string) => void) | null = null;
+    private hangupTimer: ReturnType<typeof setTimeout> | null = null;
+    private idleTimer: ReturnType<typeof setInterval> | null = null;
+    /** Last time the caller or the agent was heard (cascade.idle). */
+    private lastActivityAt = 0;
+    /** The idle question was asked and the caller has not spoken since. */
+    private idleAsked = false;
+    private readonly dateFormat: Intl.DateTimeFormat;
     private nextReplyId = 1;
     private turn = 0;
     private userText = '';
@@ -169,13 +186,20 @@ class CascadeCall {
             now: () => call.clock.now(),
         });
         const fake = deps.cascade.fakeTool;
-        this.tools = fake.enabled
-            ? [{
+        const end = deps.cascade.endCall;
+        this.tools = [];
+        if (fake.enabled) {
+            this.tools.push({
                 name: fake.name,
                 description: fake.description,
                 parameters: { type: 'object', properties: { richiesta: { type: 'string', description: 'Cosa chiede il cliente' } }, required: [] },
-            }]
-            : [];
+            });
+        }
+        if (end.enabled) this.tools.push({ name: end.name, description: end.description, parameters: { type: 'object', properties: {}, required: [] } });
+        this.dateFormat = new Intl.DateTimeFormat('it-IT', {
+            timeZone: deps.cascade.llm.timeZone,
+            weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit',
+        });
         let resolveDone: () => void = () => undefined;
         const promise = new Promise<void>((r) => {
             resolveDone = r;
@@ -239,6 +263,9 @@ class CascadeCall {
         const fatal = new Promise<string>((resolve) => {
             this.fatal = resolve;
         });
+        const agentHangup = new Promise<string>((resolve) => {
+            this.endCall = resolve;
+        });
         call.audio.setLocalBargeInHandler((at) => this.onLocalBargeIn(at));
         await call.audio.start();
         this.output.start();
@@ -254,8 +281,10 @@ class CascadeCall {
         });
         const welcome = this.deps.settings.welcomeMessage;
         if (welcome !== undefined && welcome.trim() !== '') this.startReply(null, welcome);
+        this.lastActivityAt = call.clock.now();
+        if (this.cfg.idle.promptAfterMs > 0) this.idleTimer = setInterval(() => this.checkIdle(), IDLE_CHECK_MS);
         const hangup = callerHangup(call.callerGone).then(() => 'caller_hangup');
-        return Promise.race([hangup, pump, listen, fatal]);
+        return Promise.race([hangup, pump, listen, fatal, agentHangup]);
     }
 
     private async pumpAudio(stt: SttStream): Promise<void> {
@@ -270,6 +299,7 @@ class CascadeCall {
         for await (const event of stt.events()) {
             if (this.ending && event.kind !== 'done') continue;
             if (this.cfg.traceStt) this.traceStt(event.kind, event.kind === 'text' ? event.text.length : 0);
+            if (event.kind === 'turn_start' || event.kind === 'text') this.onCallerActivity();
             switch (event.kind) {
                 case 'text':
                     this.userText += event.text;
@@ -322,6 +352,7 @@ class CascadeCall {
     /** The bridge's VAD heard the caller over the agent (the 3CX buffer is already cleared). */
     private onLocalBargeIn(at: number): void {
         const reply = this.active;
+        this.onCallerActivity();
         if (this.ending || reply === null || reply.cancelled || !this.deps.settings.allowInterruptions || !this.isReplyAudible(reply)) return;
         this.startHold(reply, 'local', at);
     }
@@ -427,7 +458,7 @@ class CascadeCall {
      * Starts a reply. `fixedText` speaks a text without the LLM (welcome). A
      * speculative reply generates text but speaks nothing until confirmed.
      */
-    private startReply(userText: string | null, fixedText: string | null, speculative = false): Reply {
+    private startReply(userText: string | null, fixedText: string | null, speculative = false, welcome = true): Reply {
         const now = this.call.clock.now();
         let confirm: () => void = () => undefined;
         const onConfirmed = new Promise<void>((r) => {
@@ -451,6 +482,7 @@ class CascadeCall {
             ttsDone: false,
             cancelled: false,
             recorded: false,
+            hangupAfter: null,
             metrics: {
                 startedOn: speculative ? 'eager_end' : 'end',
                 eagerEndAt: null,
@@ -473,7 +505,7 @@ class CascadeCall {
             reply.agentText = fixedText;
             reply.llmDone = true;
             // Not an assistant message: a conversation must not open with the assistant.
-            this.welcomeSpoken = fixedText;
+            if (welcome) this.welcomeSpoken = fixedText;
             void this.speak(reply, fixedText).then(() => this.flushSpeech(reply));
             return reply;
         }
@@ -534,13 +566,25 @@ class CascadeCall {
             if (signal.aborted) return;
             const filler = this.cfg.fakeTool.fillerText;
             if (filler !== undefined) this.emitText(reply, `${filler} `);
+            let hangup = false;
             for (const call of calls) {
+                if (this.cfg.endCall.enabled && call.name === this.cfg.endCall.name) {
+                    // No further round: the model would only say goodbye again.
+                    hangup = true;
+                    reply.messages.push({ role: 'tool', content: '{"esito":"chiamata chiusa"}', toolCallId: call.id, name: call.name });
+                    continue;
+                }
                 const started = this.call.clock.now();
                 const result = await this.runTool(call, signal);
                 reply.metrics.toolCalls++;
                 reply.metrics.toolMs += this.call.clock.now() - started;
                 if (signal.aborted) return;
                 reply.messages.push({ role: 'tool', content: result, toolCallId: call.id, name: call.name });
+            }
+            if (hangup) {
+                if (reply.agentText.trim() === '') this.emitText(reply, this.cfg.endCall.goodbye);
+                this.hangupAfterReply(reply, 'agent_hangup');
+                break;
             }
         }
         reply.llmDone = true;
@@ -549,7 +593,9 @@ class CascadeCall {
 
     private buildMessages(reply: Reply): ChatMessage[] {
         const welcome = this.welcomeSpoken === null ? '' : `\n\nHai già salutato il cliente dicendo: "${this.welcomeSpoken}"`;
-        const system: ChatMessage = { role: 'system', content: `${this.deps.settings.instructions}\n\n${this.cfg.llm.phoneStyle} ${this.cfg.llm.limits}${welcome}` };
+        const now = this.dateFormat.format((this.deps.wallClock ?? (() => new Date()))());
+        const date = `\n\nData e ora attuali: ${now} (fuso orario ${this.cfg.llm.timeZone}).`;
+        const system: ChatMessage = { role: 'system', content: `${this.deps.settings.instructions}\n\n${this.cfg.llm.phoneStyle} ${this.cfg.llm.limits}${date}${welcome}` };
         // A speculative reply's user message is not in the history yet.
         const pendingUser: ChatMessage[] = reply.confirmed || reply.userText === null ? [] : [{ role: 'user', content: reply.userText }];
         return [system, ...this.history, ...pendingUser, ...reply.messages];
@@ -595,7 +641,8 @@ class CascadeCall {
             if (reply.agentText.trim() !== '') this.history.push({ role: 'assistant', content: reply.agentText });
             this.trimHistory();
         }
-        if (!reply.ttsStarted) {
+        // ttsStarted is set asynchronously: text emitted just now is not counted yet.
+        if (!reply.ttsStarted && reply.agentText === '') {
             // Nothing to say (empty answer): close the reply now.
             reply.ttsDone = true;
             this.recordTurn(reply);
@@ -788,6 +835,64 @@ class CascadeCall {
         this.endHold('resumed', words);
     }
 
+    private onCallerActivity(): void {
+        this.lastActivityAt = this.call.clock.now();
+        this.idleAsked = false;
+    }
+
+    /**
+     * cascade.idle: after `promptAfterMs` of silence on both sides ask whether the caller is
+     * still there; after `hangupAfterMs` more, say goodbye and hang up. The agent's own speech
+     * and a caller turn in progress count as activity.
+     */
+    private checkIdle(): void {
+        if (this.ending || this.hangupTimer !== null) return;
+        const now = this.call.clock.now();
+        const active = this.active;
+        const busy = (active !== null && !active.cancelled && !this.isReplyFinished(active))
+            || this.hold !== null || this.settleTimer !== null || this.speculative !== null || this.userText !== '';
+        if (busy) {
+            this.lastActivityAt = now;
+            return;
+        }
+        const { idle } = this.cfg;
+        const silentMs = now - this.lastActivityAt;
+        if (!this.idleAsked && silentMs >= idle.promptAfterMs) {
+            this.idleAsked = true;
+            this.lastActivityAt = now;
+            this.startReply(null, idle.prompt, false, false);
+            // So that a "sì" after the question has its context (never as the first message).
+            if (this.history.length > 0) {
+                this.history.push({ role: 'assistant', content: idle.prompt });
+                this.trimHistory();
+            }
+        } else if (this.idleAsked && silentMs >= idle.hangupAfterMs) {
+            const reply = this.startReply(null, idle.goodbye, false, false);
+            this.hangupAfterReply(reply, 'idle_hangup');
+        }
+    }
+
+    /** Hangs up once `reply` has been played; a barge-in that cancels it keeps the call open. */
+    private hangupAfterReply(reply: Reply, reason: string): void {
+        reply.hangupAfter = reason;
+        const check = (): void => {
+            this.hangupTimer = null;
+            if (this.ending || reply.cancelled) return;
+            if (!this.isReplyFinished(reply)) {
+                this.hangupTimer = setTimeout(check, HANGUP_CHECK_MS);
+                return;
+            }
+            this.hangupTimer = setTimeout(() => {
+                this.hangupTimer = null;
+                if (this.ending || reply.cancelled) return;
+                this.call.log.info({ reason }, 'agent hangs up');
+                this.endCall?.(reason);
+            }, this.cfg.endCall.afterSpeechMs);
+        };
+        if (this.hangupTimer !== null) clearTimeout(this.hangupTimer);
+        this.hangupTimer = setTimeout(check, HANGUP_CHECK_MS);
+    }
+
     /** Transcription events without their text: kind and length only. */
     private traceStt(kind: string, chars: number): void {
         this.call.recorder.record({ type: 'stt_trace', ts: this.call.clock.now(), callId: this.call.callId, kind, chars });
@@ -871,6 +976,8 @@ class CascadeCall {
     private async shutdown(): Promise<void> {
         this.ending = true;
         if (this.settleTimer !== null) clearTimeout(this.settleTimer);
+        if (this.idleTimer !== null) clearInterval(this.idleTimer);
+        if (this.hangupTimer !== null) clearTimeout(this.hangupTimer);
         this.endHold('call_ended', countWords(this.userText));
         for (const reply of [this.active, this.speculative]) {
             if (reply !== null && !reply.cancelled) {

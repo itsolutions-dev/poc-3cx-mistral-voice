@@ -23,6 +23,15 @@ const vadSchema = z.object({
 const sampleRateSchema = z.union([z.literal(8000), z.literal(16000), z.literal(24000), z.literal(48000)]);
 
 /** Cascade engine: realtime transcription + chat completions + realtime speech, orchestrated by the bridge. */
+function validTimeZone(timeZone: string): boolean {
+    try {
+        new Intl.DateTimeFormat('it-IT', { timeZone });
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 const cascadeSchema = z.object({
     stt: z.object({
         model: z.string().min(1).default('voxtral-mini-transcribe-realtime-3'),
@@ -55,6 +64,8 @@ const cascadeSchema = z.object({
          * female assistant and then answered with the same voice as "Lisa" (call of 2026-12-03).
          */
         limits: z.string().default("Sei l'unico assistente di questa chiamata e la tua voce non si può cambiare: non puoi passare la chiamata ad altri assistenti o operatori, cambiare voce o nome, né fare cose per cui non hai una funzione. Se te lo chiedono, spiega con gentilezza che non è possibile e offri il tuo aiuto."),
+        /** Time zone of the date and time written in the system prompt at each request. */
+        timeZone: z.string().refine(validTimeZone, 'unknown time zone').default('Europe/Rome'),
         /** Conversation messages kept (system prompt excluded). */
         maxHistoryMessages: z.number().int().positive().default(24),
     }).prefault({}),
@@ -89,6 +100,25 @@ const cascadeSchema = z.object({
         result: z.string().min(1).default('{"orari":"lun-ven 9-13 e 14:30-18","indirizzo":"Via Roma 1, Cremona"}'),
         /** Spoken before running the tool (e.g. "Un attimo, verifico."); omitted = no filler. */
         fillerText: z.string().min(1).optional(),
+    }).prefault({}),
+    /** A function the model calls to hang up once the conversation is over. */
+    endCall: z.object({
+        enabled: z.boolean().default(true),
+        name: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).default('termina_chiamata'),
+        description: z.string().min(1).default('Chiude la telefonata. Usala quando la conversazione è finita: il cliente saluta, ringrazia e non ha altre domande, o chiede di chiudere. Prima saluta il cliente, poi chiama la funzione.'),
+        /** Spoken when the model hangs up without saying anything. */
+        goodbye: z.string().min(1).default('Arrivederci.'),
+        /** After the last word, so the end of the goodbye is played by 3CX before the drop. */
+        afterSpeechMs: z.number().int().min(0).default(800),
+    }).prefault({}),
+    /** Caller silent for long (gone, or forgot the call): ask, then say goodbye and hang up. */
+    idle: z.object({
+        /** Silence before asking whether the caller is still there; 0 = never hang up for silence. */
+        promptAfterMs: z.number().int().min(0).default(20000),
+        prompt: z.string().min(1).default('È ancora in linea?'),
+        /** Further silence after the question before hanging up. */
+        hangupAfterMs: z.number().int().min(0).default(15000),
+        goodbye: z.string().min(1).default('Non la sento più, chiudo la chiamata. Arrivederci.'),
     }).prefault({}),
 });
 

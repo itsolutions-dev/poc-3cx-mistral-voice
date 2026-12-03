@@ -243,14 +243,16 @@ function tone(ms: number): Uint8Array {
 /** Answers each request with the next scripted list of deltas. */
 class FakeLlm implements LlmClient {
     readonly requests: ChatMessage[][] = [];
+    readonly toolNames: string[][] = [];
     private readonly script: LlmDelta[][];
     private readonly delayMs: number;
     constructor(script: LlmDelta[][], delayMs = 5) {
         this.script = script;
         this.delayMs = delayMs;
     }
-    async *stream(messages: readonly ChatMessage[], _tools: readonly ToolSpec[], signal: AbortSignal): AsyncIterable<LlmDelta> {
+    async *stream(messages: readonly ChatMessage[], tools: readonly ToolSpec[], signal: AbortSignal): AsyncIterable<LlmDelta> {
         this.requests.push([...messages]);
+        this.toolNames.push(tools.map((t) => t.name));
         const deltas = this.script[this.requests.length - 1] ?? [{ kind: 'text', text: 'Va bene.' }];
         for (const d of deltas) {
             await new Promise((r) => setTimeout(r, this.delayMs));
@@ -318,7 +320,7 @@ function scriptedCaller() {
     return { source, speak };
 }
 
-function setup(opts: { llm: FakeLlm; cascade?: CascadeConfig; ttsAudioMs?: number; holdDone?: boolean; welcome?: string; sttFails?: boolean }) {
+function setup(opts: { llm: FakeLlm; cascade?: CascadeConfig; ttsAudioMs?: number; holdDone?: boolean; welcome?: string; sttFails?: boolean; wallClock?: () => Date }) {
     const recorder = new MemoryRecorder();
     const stt = new FakeStt();
     const caller = scriptedCaller();
@@ -336,6 +338,7 @@ function setup(opts: { llm: FakeLlm; cascade?: CascadeConfig; ttsAudioMs?: numbe
         settings: { instructions: 'Sei un assistente.', welcomeMessage: opts.welcome, allowInterruptions: true },
         cascade: opts.cascade ?? cascadeConfig(),
         serverHost: 'api.mistral.ai',
+        wallClock: opts.wallClock,
     });
     const meter = new AgentCallMeter({
         callId: 'c1',
@@ -593,6 +596,77 @@ describe('CascadeEngine', () => {
         await t.done;
     });
 
+    it('writes the current date and time in the system prompt', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Oggi è giovedì.' }]]);
+        const t = setup({ llm, wallClock: () => new Date('2026-12-03T17:45:00Z') });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Che giorno è?' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => llm.requests.length === 1);
+        const system = llm.requests[0]?.[0]?.content ?? '';
+        expect(system).toContain('giovedì 3 dicembre 2026');
+        expect(system).toContain('18:45'); // Europe/Rome
+        t.hangup.abort();
+        await t.done;
+    });
+
+    it('hangs up after the goodbye when the model calls the end-call function', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Grazie a lei, arrivederci.' }, { kind: 'tool_calls', calls: [{ id: 'e1', name: 'termina_chiamata', arguments: '{}' }] }]]);
+        const t = setup({ llm });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Grazie, è tutto.' }, { kind: 'turn_end', reason: 'threshold' });
+        expect(await t.done).toBe('agent_hangup');
+        expect(t.tts().generations).toEqual(['Grazie a lei, arrivederci.']);
+        expect(t.sink.loudWrites).toBeGreaterThan(0); // played before the drop
+        expect(llm.requests).toHaveLength(1); // no round after the function
+        expect(llm.toolNames[0]).toContain('termina_chiamata');
+    });
+
+    it('says a goodbye when the model hangs up without a word', async () => {
+        const llm = new FakeLlm([[{ kind: 'tool_calls', calls: [{ id: 'e1', name: 'termina_chiamata', arguments: '{}' }] }]]);
+        const t = setup({ llm });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Può chiudere.' }, { kind: 'turn_end', reason: 'threshold' });
+        expect(await t.done).toBe('agent_hangup');
+        expect(t.tts().generations).toEqual(['Arrivederci.']);
+    });
+
+    it('keeps the call open when the caller interrupts the goodbye', async () => {
+        const llm = new FakeLlm([
+            [{ kind: 'text', text: 'Arrivederci e buona giornata.' }, { kind: 'tool_calls', calls: [{ id: 'e1', name: 'termina_chiamata', arguments: '{}' }] }],
+            [{ kind: 'text', text: 'Mi dica.' }],
+        ]);
+        const t = setup({ llm, ttsAudioMs: 3000 });
+        let ended = false;
+        void t.done.then(() => {
+            ended = true;
+        });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Grazie, è tutto.' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.sink.loudWrites > 5);
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Aspetti, ho un dubbio.' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.ttsConnections.some((c) => c.generations.includes('Mi dica.')));
+        await new Promise((r) => setTimeout(r, 1000));
+        expect(ended).toBe(false);
+        t.hangup.abort();
+        expect(await t.done).toBe('caller_hangup');
+    });
+
+    it('asks whether the caller is still there after a silence, then says goodbye and hangs up', async () => {
+        const llm = new FakeLlm([]);
+        const t = setup({ llm, welcome: 'Buongiorno.', cascade: cascadeConfig({ idle: { promptAfterMs: 300, hangupAfterMs: 300 }, endCall: { afterSpeechMs: 0 } }) });
+        expect(await t.done).toBe('idle_hangup');
+        expect(t.tts().generations).toEqual(['Buongiorno.', 'È ancora in linea?', 'Non la sento più, chiudo la chiamata. Arrivederci.']);
+        expect(llm.requests).toHaveLength(0);
+    });
+
+    it('answers the caller instead of hanging up when they speak after the question', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Bene, mi dica.' }]]);
+        const t = setup({ llm, welcome: 'Buongiorno.', cascade: cascadeConfig({ idle: { promptAfterMs: 300, hangupAfterMs: 600 } }) });
+        await waitFor(() => t.tts().generations.length === 2);
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Sì, ci sono.' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.tts().generations.includes('Bene, mi dica.'));
+        // No earlier turn: the question is not in the history (it must not open with the assistant).
+        expect(llm.requests[0]?.slice(1)).toEqual([{ role: 'user', content: 'Sì, ci sono.' }]);
+        t.hangup.abort();
+        expect(await t.done).toBe('caller_hangup');
+    });
+
     it('answers a one-word turn said over the last second of the reply', async () => {
         const llm = new FakeLlm([[{ kind: 'text', text: 'Vuole altro?' }], [{ kind: 'text', text: 'Allora a presto.' }]]);
         const t = setup({ llm, ttsAudioMs: 600 });
@@ -681,6 +755,8 @@ describe('config', () => {
         expect(config.engine).toBe('managed');
         expect(config.cascade).toMatchObject({ startOn: 'eager_end', stt: { sampleRate: 16000 }, tts: { sampleRate: 24000 }, bargeIn: { minWords: 2, resumeAfterMs: 1500 } });
         expect(config.bridge.localBargeInDbfs).toBeUndefined();
+        expect(config.cascade).toMatchObject({ endCall: { enabled: true, name: 'termina_chiamata' }, idle: { promptAfterMs: 20000, hangupAfterMs: 15000 }, llm: { timeZone: 'Europe/Rome' } });
+        expect(() => cascadeConfig({ llm: { timeZone: 'Marte/Base' } })).toThrow();
         expect(TCX_FRAME_SAMPLES * (config.cascade.stt.sampleRate / 8000)).toBe(320);
     });
 });
