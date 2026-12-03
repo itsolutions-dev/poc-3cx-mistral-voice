@@ -1,9 +1,9 @@
 # Risultati del prototipo 3CX ↔ Mistral Voice
 
-> File generato da `yarn report` (examples/mistral-voice) il 2026-12-02T17:57:45.707Z.
+> File generato da `yarn report` (examples/mistral-voice) il 2026-12-03T07:56:38.811Z.
 > Non modificare a mano le tabelle: rigenerarle dai file JSONL. Le conclusioni vanno nella sezione finale.
 
-Fonti: 9 file JSONL, 3466 eventi (process_sample: 2580; turn_latency: 625; call_started: 66; call_ended: 66; interruption: 50; session_ready: 27; call_error: 18; availability_probe: 12; run_marker: 10; host_info: 9; bench_result: 3).
+Fonti: 10 file JSONL, 3611 eventi (process_sample: 2580; turn_latency: 625; availability_probe: 156; call_started: 66; call_ended: 66; interruption: 50; session_ready: 27; call_error: 18; host_info: 10; run_marker: 10; bench_result: 3).
 
 ## Host di misura
 
@@ -13,6 +13,7 @@ Fonti: 9 file JSONL, 3466 eventi (process_sample: 2580; turn_latency: 625; call_
 | bench | 12th Gen Intel(R) Core(TM) i9-12900HK | 20 | 32439 MB | win32 10.0.26300 | v26.13.0 |
 | bot | 12th Gen Intel(R) Core(TM) i9-12900HK | 20 | 32439 MB | win32 10.0.26300 | v26.13.0 |
 | probe | 12th Gen Intel(R) Core(TM) i9-12900HK | 20 | 32439 MB | win32 10.0.26300 | v26.13.0 |
+| probe | Intel(R) Xeon(R) Silver 4208 CPU @ 2.10GHz | 16 | 15973 MB | linux 6.12.115+deb13.1-amd64 | v24.23.0 |
 
 ## Metodo
 
@@ -64,18 +65,24 @@ Per esecuzione:
 | Lato bot (quello che sente il chiamante) | 20 | 17 | n=17, p50 1982 ms, p95 2520 ms, max 2520 ms | — |
 | Lato agente (in uscita dal ponte) | 25 | 25 | n=25, p50 1435 ms, p95 1899 ms, max 2004 ms | n=16, p50 1302 ms, p95 1835 ms, max 1835 ms |
 
+Per esecuzione (Barge-in gestiti dal ponte > 0 = mitigazione `bridge.localBargeInMuteMs` attiva):
+
+| Run | Inizio (UTC) | Bot: zittito / prove | Bot: tempo fino al silenzio | Agente: tempo fino al silenzio | Agente: barge-in → cambio di stato Mistral | Barge-in gestiti dal ponte |
+|---|---|---|---|---|---|---|
+| 42579b94 | 2026-12-02 16:14:58 | 17 / 20 | n=17, p50 1982 ms, p95 2520 ms, max 2520 ms | n=25, p50 1435 ms, p95 1899 ms, max 2004 ms | n=16, p50 1302 ms, p95 1835 ms, max 1835 ms | 0 |
+
 ## 4. Disponibilità delle sessioni vocali sul server configurato
 
 | Voce | Valore |
 |---|---|
-| Periodo delle sonde | 2026-12-02 16:43:22 → 2026-12-02 17:38:20 |
-| Sonde riuscite | 100.00% (12/12) |
+| Periodo delle sonde | 2026-12-02 16:43:22 → 2026-12-03 07:38:48 |
+| Sonde riuscite | 100.00% (156/156) |
 | Fallimenti per fase | nessuno |
 | Fallimenti per codice | nessuno |
-| Creazione sessione (REST) | n=12, p50 329 ms, p95 1112 ms, max 1112 ms |
-| Join WebRTC | n=12, p50 988 ms, p95 2175 ms, max 2175 ms |
-| Dal join al primo audio dell'agente | n=12, p50 1797 ms, p95 3198 ms, max 3198 ms |
-| Host media assegnati | livekit.mistral.ai: 12 |
+| Creazione sessione (REST) | n=156, p50 216 ms, p95 404 ms, max 1112 ms |
+| Join WebRTC | n=156, p50 493 ms, p95 1604 ms, max 2914 ms |
+| Dal join al primo audio dell'agente | n=156, p50 1208 ms, p95 2209 ms, max 3347 ms |
+| Host media assegnati | livekit.mistral.ai: 156 |
 | Sessioni avviate durante i test di carico | 81.82% (27/33) |
 | ...creazione sessione | n=27, p50 224 ms, p95 662 ms, max 1006 ms |
 | ...join WebRTC | n=27, p50 9490 ms, p95 12272 ms, max 13378 ms |
@@ -90,8 +97,8 @@ Per esecuzione:
 
 ## Conclusioni
 
-> **Stato: 2026-12-02, dopo fumo, concorrenza a 5 / 10 / 16, interruzioni (20 prove), benchmark offline e una prima sonda di disponibilità da 12 campioni (1 ora).**
-> Mancano la sonda di 24 ore e la ripetizione delle prove di concorrenza su un host Linux (procedura in `docs/poc-vm-linux.md`). `yarn report` rigenera tutto il file: questa sezione va reinserita dopo ogni rigenerazione.
+> **Stato: 2026-12-03, dopo fumo, concorrenza a 5 / 10 / 16, interruzioni (20 prove), benchmark offline, sonda di disponibilità di 1 ora (PC) e di 12 ore (server Linux).**
+> Mancano la ripetizione delle prove di concorrenza con l'agente su un host Linux (procedura in `docs/poc-vm-linux.md`) e la prova della mitigazione delle interruzioni (`bridge.localBargeInMuteMs`, commit `3a5b464`). `yarn report` rigenera tutto il file: questa sezione va reinserita dopo ogni rigenerazione.
 >
 > Legenda: **[M]** misurato (valore da questo report o dai JSONL in `results/`), **[D]** dedotto o ipotesi non verificata.
 
@@ -139,16 +146,20 @@ Per esecuzione:
 - [M] Lato agente, solo il run di interruzione: 25 eventi, tempo fino al silenzio p50 1435 ms, p95 1899 ms; inizio interruzione → cambio di stato Mistral (`speaking → listening`) p50 1302 ms, p95 1835 ms (n=16). I 25 eventi includono 6 eventi con tempo < 100 ms: il VAD vede un secondo segmento di parlato nello stesso prompt di interruzione. Per questo la riga "lato agente" sottostima il tempo.
 - [M] Nei run a 10 chiamate ci sono state 6 sovrapposizioni (`agent_overlap`: l'agente parlava ancora quando il bot ha finito la domanda), con 5 interruzioni registrate lato agente. Il report le esclude dalle prove (commit `97d972a`).
 - [D] La parte più lunga è di Mistral (~1,3 s per riconoscere l'interruzione). Il ponte svuota il buffer 3CX al cambio di stato; i ~0,5 s in più lato bot sono il percorso nel PBX più il rilevamento del bot. Nelle 3 prove fallite l'agente probabilmente ha ripreso a parlare entro 400 ms, quindi il bot non ha visto una pausa abbastanza lunga.
-- **Giudizio: non accettabile.** Circa 2 s per zittire l'agente, e 3 casi su 20 in cui non si zittisce in modo percepibile. Mitigazione da provare: svuotare il buffer 3CX appena il VAD locale rileva il chiamante mentre l'agente parla, senza aspettare Mistral.
+- **Giudizio: non accettabile.** Circa 2 s per zittire l'agente, e 3 casi su 20 in cui non si zittisce in modo percepibile.
+- [M] Mitigazione implementata, non ancora misurata (commit `3a5b464`): con `bridge.localBargeInMuteMs` > 0 il ponte svuota il buffer 3CX e mette in muto l'agente appena il proprio VAD sente il chiamante sopra l'agente, senza aspettare Mistral; il muto finisce quando Mistral inizia una nuova risposta o allo scadere del tempo. La tabella "Per esecuzione" della sezione 3 indica in quali run era attiva.
 
 ### 4. Disponibilità
 
-- [M] Sonda di 1 ora (16:43–17:38 UTC, una sessione ogni 5 minuti, sessioni singole senza altro carico): 12/12 riuscite, nessun errore. Creazione sessione p50 329 ms, p95 1112 ms; join WebRTC p50 988 ms, p95 2175 ms; dal join al primo audio del benvenuto p50 1797 ms, p95 3198 ms. Host media sempre `livekit.mistral.ai`.
-- [M] Nessuna delle 12 sonde ha avuto il collegamento lento da 9–13 s, che nei test di carico ha colpito 2 sessioni su 5 a 5 chiamate e 6 su 10 a 10 chiamate. Due sessioni singole del test di fumo, però, avevano impiegato 9,5 e 11,0 s.
-- [D] Il collegamento lento sembra legato alle sessioni contemporanee (o alla loro creazione ravvicinata), non alla disponibilità del servizio; il campione singolo è piccolo e non lo esclude.
+- [M] 156 sonde, una sessione singola ogni 5 minuti, dal 2026-12-02 16:43 al 2026-12-03 07:38 UTC: **156/156 riuscite**, nessun errore. Sono 12 sonde dal PC (16:43–17:38) e 144 dal server Linux (Debian 13, Xeon Silver 4208, 19:43–07:38, 12 ore consecutive). Il periodo tra le due serie (17:38–19:43) non è coperto.
+- [M] Sulle 156 sonde: creazione sessione p50 216 ms, p95 404 ms, max 1112 ms; join WebRTC p50 493 ms, p95 1604 ms, max 2914 ms; dal join al primo audio del benvenuto p50 1208 ms, p95 2209 ms, max 3347 ms. Host media sempre `livekit.mistral.ai`.
+- [D] Le 144 sonde del server dovrebbero aver usato i modelli fissati nel `config.yaml` copiato dal PC (`mistral-small-2603`, `voxtral-mini-transcribe-realtime-3`, `voxtral-mini-tts-3`); gli eventi della sonda non registrano i modelli, quindi va confermato sul server. Se è così, Mistral li accetta.
+- [M] Nessuna delle 156 sonde ha avuto il collegamento lento (massimo 2,9 s), che nei test di carico ha colpito 2 sessioni su 5 a 5 chiamate e 6 su 10 a 10 chiamate. Due sessioni singole del test di fumo sul PC, però, avevano impiegato 9,5 e 11,0 s.
+- [D] Il collegamento lento è legato alle sessioni contemporanee (o alla loro creazione ravvicinata) e forse alla rete del PC, non alla disponibilità del servizio. Da verificare ripetendo i test di carico con l'agente sul server.
 - [M] Sul server `eu` non è possibile misurare: la rotta delle sessioni vocali non esiste (404).
 - [M] Le sessioni rifiutate nei test di carico (6 su 33) sono tutte 429 per il limite di 10 sessioni contemporanee, non indisponibilità.
-- **Giudizio: accettabile sull'ora misurata** (12/12), **non sufficiente come dato di disponibilità**: serve la sonda di 24 ore. Il requisito di residenza UE dei dati, con il servizio di oggi, non è soddisfatto.
+- [D] Su 156 tentativi senza fallimenti, la disponibilità è alta, ma il campione non permette di stimare un valore da SLA (per esempio 99,9%): servirebbero settimane di sonde.
+- **Giudizio: accettabile** per una notte e un pomeriggio di misura (156/156, nessun errore). Il requisito di residenza UE dei dati, con il servizio di oggi, non è soddisfatto.
 
 ### Benchmark offline del ponte
 
