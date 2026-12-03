@@ -1,9 +1,9 @@
 # Risultati del prototipo 3CX ↔ Mistral Voice
 
-> File generato da `yarn report` (examples/mistral-voice) il 2026-12-03T07:56:38.811Z.
+> File generato da `yarn report` (examples/mistral-voice) il 2026-12-03T08:13:06.255Z.
 > Non modificare a mano le tabelle: rigenerarle dai file JSONL. Le conclusioni vanno nella sezione finale.
 
-Fonti: 10 file JSONL, 3611 eventi (process_sample: 2580; turn_latency: 625; availability_probe: 156; call_started: 66; call_ended: 66; interruption: 50; session_ready: 27; call_error: 18; host_info: 10; run_marker: 10; bench_result: 3).
+Fonti: 12 file JSONL, 4541 eventi (process_sample: 3419; turn_latency: 665; availability_probe: 156; interruption: 92; call_started: 68; call_ended: 68; session_ready: 28; call_error: 18; host_info: 12; run_marker: 12; bench_result: 3).
 
 ## Host di misura
 
@@ -47,7 +47,7 @@ Errori per esecuzione:
 | Punto di misura | Risultato |
 |---|---|
 | End-to-end, lato bot (fine prompt consegnato al PBX → primo audio dell'agente ricevuto dal PBX) | n=291, p50 4431 ms, p95 5749 ms, max 7221 ms |
-| Ponte + Mistral, lato agente (fine parlato del chiamante secondo il VAD → primo frame non silenzioso consegnato a 3CX) | n=334, p50 2572 ms, p95 3637 ms, max 5226 ms |
+| Ponte + Mistral, lato agente (fine parlato del chiamante secondo il VAD → primo frame non silenzioso consegnato a 3CX) | n=374, p50 2536 ms, p95 3612 ms, max 5226 ms |
 
 Per esecuzione:
 
@@ -62,14 +62,15 @@ Per esecuzione:
 
 | Punto di misura | Prove | Agente zittito entro la finestra | Tempo fino al silenzio dell'agente | Barge-in → cambio di stato Mistral |
 |---|---|---|---|---|
-| Lato bot (quello che sente il chiamante) | 20 | 17 | n=17, p50 1982 ms, p95 2520 ms, max 2520 ms | — |
-| Lato agente (in uscita dal ponte) | 25 | 25 | n=25, p50 1435 ms, p95 1899 ms, max 2004 ms | n=16, p50 1302 ms, p95 1835 ms, max 1835 ms |
+| Lato bot (quello che sente il chiamante) | 40 | 37 | n=37, p50 1121 ms, p95 2444 ms, max 2520 ms | — |
+| Lato agente (in uscita dal ponte) | 47 | 47 | n=47, p50 94 ms, p95 1882 ms, max 2004 ms | n=17, p50 1302 ms, p95 1835 ms, max 1835 ms |
 
 Per esecuzione (Barge-in gestiti dal ponte > 0 = mitigazione `bridge.localBargeInMuteMs` attiva):
 
 | Run | Inizio (UTC) | Bot: zittito / prove | Bot: tempo fino al silenzio | Agente: tempo fino al silenzio | Agente: barge-in → cambio di stato Mistral | Barge-in gestiti dal ponte |
 |---|---|---|---|---|---|---|
 | 42579b94 | 2026-12-02 16:14:58 | 17 / 20 | n=17, p50 1982 ms, p95 2520 ms, max 2520 ms | n=25, p50 1435 ms, p95 1899 ms, max 2004 ms | n=16, p50 1302 ms, p95 1835 ms, max 1835 ms | 0 |
+| 16bbfef1 | 2026-12-03 08:05:31 | 20 / 20 | n=20, p50 1032 ms, p95 1132 ms, max 1134 ms | n=22, p50 91 ms, p95 95 ms, max 96 ms | n=1, p50 362 ms, p95 362 ms, max 362 ms | 22 |
 
 ## 4. Disponibilità delle sessioni vocali sul server configurato
 
@@ -83,9 +84,9 @@ Per esecuzione (Barge-in gestiti dal ponte > 0 = mitigazione `bridge.localBargeI
 | Join WebRTC | n=156, p50 493 ms, p95 1604 ms, max 2914 ms |
 | Dal join al primo audio dell'agente | n=156, p50 1208 ms, p95 2209 ms, max 3347 ms |
 | Host media assegnati | livekit.mistral.ai: 156 |
-| Sessioni avviate durante i test di carico | 81.82% (27/33) |
-| ...creazione sessione | n=27, p50 224 ms, p95 662 ms, max 1006 ms |
-| ...join WebRTC | n=27, p50 9490 ms, p95 12272 ms, max 13378 ms |
+| Sessioni avviate durante i test di carico | 82.35% (28/34) |
+| ...creazione sessione | n=28, p50 224 ms, p95 840 ms, max 1006 ms |
+| ...join WebRTC | n=28, p50 9057 ms, p95 12272 ms, max 13378 ms |
 
 ## Benchmark offline del percorso audio del ponte
 
@@ -97,8 +98,8 @@ Per esecuzione (Barge-in gestiti dal ponte > 0 = mitigazione `bridge.localBargeI
 
 ## Conclusioni
 
-> **Stato: 2026-12-03, dopo fumo, concorrenza a 5 / 10 / 16, interruzioni (20 prove), benchmark offline, sonda di disponibilità di 1 ora (PC) e di 12 ore (server Linux).**
-> Mancano la ripetizione delle prove di concorrenza con l'agente su un host Linux (procedura in `docs/poc-vm-linux.md`) e la prova della mitigazione delle interruzioni (`bridge.localBargeInMuteMs`, commit `3a5b464`). `yarn report` rigenera tutto il file: questa sezione va reinserita dopo ogni rigenerazione.
+> **Stato: 2026-12-03, dopo fumo, concorrenza a 5 / 10 / 16, interruzioni (20 prove senza e 20 con la mitigazione locale), benchmark offline, sonda di disponibilità di 1 ora (PC) e di 12 ore (server Linux).**
+> Manca la ripetizione delle prove di concorrenza con l'agente su un host Linux (procedura in `docs/poc-vm-linux.md`). `yarn report` rigenera tutto il file: questa sezione va reinserita dopo ogni rigenerazione.
 >
 > Legenda: **[M]** misurato (valore da questo report o dai JSONL in `results/`), **[D]** dedotto o ipotesi non verificata.
 
@@ -146,8 +147,17 @@ Per esecuzione (Barge-in gestiti dal ponte > 0 = mitigazione `bridge.localBargeI
 - [M] Lato agente, solo il run di interruzione: 25 eventi, tempo fino al silenzio p50 1435 ms, p95 1899 ms; inizio interruzione → cambio di stato Mistral (`speaking → listening`) p50 1302 ms, p95 1835 ms (n=16). I 25 eventi includono 6 eventi con tempo < 100 ms: il VAD vede un secondo segmento di parlato nello stesso prompt di interruzione. Per questo la riga "lato agente" sottostima il tempo.
 - [M] Nei run a 10 chiamate ci sono state 6 sovrapposizioni (`agent_overlap`: l'agente parlava ancora quando il bot ha finito la domanda), con 5 interruzioni registrate lato agente. Il report le esclude dalle prove (commit `97d972a`).
 - [D] La parte più lunga è di Mistral (~1,3 s per riconoscere l'interruzione). Il ponte svuota il buffer 3CX al cambio di stato; i ~0,5 s in più lato bot sono il percorso nel PBX più il rilevamento del bot. Nelle 3 prove fallite l'agente probabilmente ha ripreso a parlare entro 400 ms, quindi il bot non ha visto una pausa abbastanza lunga.
-- **Giudizio: non accettabile.** Circa 2 s per zittire l'agente, e 3 casi su 20 in cui non si zittisce in modo percepibile.
-- [M] Mitigazione implementata, non ancora misurata (commit `3a5b464`): con `bridge.localBargeInMuteMs` > 0 il ponte svuota il buffer 3CX e mette in muto l'agente appena il proprio VAD sente il chiamante sopra l'agente, senza aspettare Mistral; il muto finisce quando Mistral inizia una nuova risposta o allo scadere del tempo. La tabella "Per esecuzione" della sezione 3 indica in quali run era attiva.
+- **Giudizio senza mitigazione: non accettabile.** Circa 2 s per zittire l'agente, e 3 casi su 20 in cui non si zittisce in modo percepibile.
+
+**Con la mitigazione locale** (run 16bbfef1, 2026-12-03, commit `3a5b464`, `bridge.localBargeInMuteMs: 2000`): il ponte svuota il buffer 3CX e mette in muto l'agente appena il proprio VAD sente il chiamante sopra l'agente, senza aspettare Mistral; il muto finisce quando Mistral inizia una nuova risposta o dopo 2 s.
+
+- [M] Lato bot: agente zittito in **20 prove su 20**; tempo fino al silenzio p50 **1032 ms**, p95 1132 ms, max 1134 ms (senza mitigazione: 17/20, p50 1982 ms, p95 2520 ms).
+- [M] Lato agente: uscita verso 3CX ferma p50 91 ms, p95 95 ms dopo l'inizio dell'interruzione; 22 barge-in gestiti dal ponte su 20 prove; 1768 frame dell'agente scartati dal muto (≈ 35 s in tutto, ≈ 1,6 s per barge-in).
+- [M] Limite di misura: con la mitigazione la prova lato agente si chiude prima che Mistral cambi stato, quindi il ritardo di Mistral è registrato in 1 prova su 22 (362 ms). Questa prova non dice se Mistral abbia sempre interrotto la vecchia risposta o se in qualche caso l'agente l'abbia ripresa allo scadere del muto.
+- [D] I ≈ 1,6 s di audio scartato per barge-in coincidono con il tempo di reazione di Mistral misurato senza mitigazione (≈ 1,3–1,4 s più la coda del mixer): indicano che Mistral ha poi fermato la risposta, non che l'agente l'abbia ripresa. Da confermare ascoltando una registrazione 3CX o registrando il cambio di stato anche dopo la chiusura della prova.
+- [D] Il ponte ora reagisce in ≈ 0,1 s; il secondo che resta lato bot è a valle e a monte del ponte: percorso nel PBX in entrambe le direzioni e audio già consegnato al PBX prima dello svuotamento. Non è riducibile dal ponte.
+- [D] Rischio in produzione: con linee reali l'eco della voce dell'agente o il rumore di fondo potrebbero far scattare il muto e tagliare frasi. Il bot non ha eco: va provato con telefoni veri prima di attivarla.
+- **Giudizio con mitigazione: accettabile con riserva.** 20 su 20 e ≈ 1 s sono un miglioramento netto e restano entro un tempo che un chiamante tollera; la riserva riguarda i falsi barge-in su linee reali e la verifica che la risposta interrotta non riprenda.
 
 ### 4. Disponibilità
 
@@ -175,3 +185,4 @@ Per esecuzione (Barge-in gestiti dal ponte > 0 = mitigazione `bridge.localBargeI
 5. [M] Limite di 10 sessioni vocali contemporanee per organizzazione (HTTP 429): le prove a 16 e 20 chiamate non sono eseguibili senza un aumento del limite da parte di Mistral.
 6. [M] Il collegamento WebRTC impiega 9–13 s in 15 sessioni su 27 (6 su 10 a 10 chiamate).
 7. [M] Il report assegnava le chiamate dell'agente al run in base all'istante di chiusura, escludendo l'ultima chiamata di ogni run, e mescolava le sovrapposizioni dei test di carico con le prove di interruzione: corretto nel commit `97d972a`.
+8. [M] Senza mitigazione l'agente continua a parlare per ≈ 1,3 s dopo il barge-in, finché Mistral non cambia stato: mitigato nel ponte con `bridge.localBargeInMuteMs` (commit `3a5b464`), 20/20 e ≈ 1 s lato chiamante.
