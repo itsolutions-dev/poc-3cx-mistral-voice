@@ -10,6 +10,9 @@ agent:
   # Client ID of the service principal with Call Control API access (callers dial this number).
   appId: "aiagent"
 
+# managed = Mistral Voice Agents session (phase 0); cascade = our STT -> LLM -> TTS pipeline (phase 0b).
+engine: managed
+
 mistral:
   server: eu                 # eu = api.eu.mistral.ai, global = api.mistral.ai, us = api.us.mistral.ai
                              # (2026-12-02: eu returned 404 on /v1/audio/sessions, global works)
@@ -27,6 +30,39 @@ mistral:
     model: voxtral-mini-transcribe-realtime-3
     language: it
   allowInterruptions: true
+
+# Used only with engine: cascade. Instructions, welcome message, voice, language and
+# allowInterruptions come from the mistral section above, so both engines say the same things.
+cascade:
+  stt:
+    model: voxtral-mini-transcribe-realtime-3
+    sampleRate: 16000          # 8000 sends 3CX audio as is (support not documented), 16000 upsamples x2
+    targetStreamingDelayMs: 240  # 80-2400: lower = faster words, less accurate
+    turnDetection: {}          # provider defaults: startThreshold 0.5, eagerEndThreshold 0.5,
+                               # endThreshold 0.33, minSilenceMs 500, endTimeoutMs 3000
+  startOn: eager_end           # start the LLM on the eager end; speech still waits for the end
+  endSettleMs: 150             # after turn.end, wait for transcript words that lag the turn events
+  llm:
+    # model: mistral-small-2603   # defaults to mistral.llmModel
+    temperature: 0.3
+    maxTokens: 300
+  tts:
+    # model: voxtral-mini-tts-3   # defaults to mistral.tts.model
+    sampleRate: 24000          # raw float32 PCM rate of the realtime speech endpoint
+    streamingMode: responsive
+  fakeTool:                    # a function with a fixed delay, to measure a turn with a tool call
+    enabled: false
+    delayMs: 300
+    # fillerText: "Un attimo, verifico."
+
+# Optional unit prices (your currency) to write an estimated cost in each call_usage event.
+# Fill them from the Mistral price list: they are not checked by the code.
+# pricing:
+#   currency: EUR
+#   sttPerMinute: 0
+#   llmInputPerMillionTokens: 0
+#   llmOutputPerMillionTokens: 0
+#   ttsPerMillionChars: 0
 
 bridge:
   maxConcurrentCalls: 25

@@ -1,7 +1,8 @@
 import type { AudioInterface } from '@mistralai/mistralai/extra/voice-agents/index.js';
 import { PcmFramer } from '../audio/framer.ts';
 import { FRAME_MS, TCX_FRAME_SAMPLES, bytesToInt16, int16ToBuffer, int16ToBytes, rmsDbfs } from '../audio/pcm.ts';
-import { Downsampler6x, Upsampler6x } from '../audio/resampler.ts';
+import { createDownsampler, createUpsampler } from '../audio/resampler.ts';
+import type { Resampler } from '../audio/resampler.ts';
 import type { Clock } from '../metrics/clock.ts';
 import { LevelHistogram } from '../metrics/level-histogram.ts';
 import type { AgentCallMeter } from './agent-call-meter.ts';
@@ -39,6 +40,10 @@ export interface TcxAudioInterfaceOptions {
     localBargeInMuteMs: number;
     /** Caller audio kept while the provider is not consuming (e.g. before the agent joins). */
     maxInputBacklogMs: number;
+    /** Provider input rate / 8 kHz (6 = 48 kHz, the Mistral voice session; 2 = 16 kHz; 1 = no resampling). Default 6. */
+    inputRatio?: number;
+    /** Provider output rate / 8 kHz (6 = 48 kHz; 3 = 24 kHz, Voxtral TTS). Default 6. */
+    outputRatio?: number;
 }
 
 export interface AudioStats {
@@ -59,19 +64,22 @@ const TCX_BYTES_PER_MS = 16;
  *
  * Input:  3CX stream (8 kHz, arbitrary chunks) is read continuously from
  *         `start()` into a bounded queue of 20 ms frames; `inputAudio()`
- *         drains it, upsampling x6 to 48 kHz. The SDK only starts pulling once
+ *         drains it, upsampling to the provider rate (x6 = 48 kHz by default). The SDK only starts pulling once
  *         the agent has joined: without the bound, the audio received before
  *         would become a permanent delay for the whole call.
  * Output: Mistral mixer (48 kHz, one 20 ms frame every 20 ms, low-level noise
  *         rather than zeros when the agent is silent) -> frames below
  *         `outputSilenceDbfs` count as silence and are dropped after the hangover
- *         -> /6 -> 3CX AudioWriter (which paces and fills silence itself).
+ *         -> /6 (or /outputRatio) -> 3CX AudioWriter (which paces and fills silence itself).
+ *
+ * The cascade engine uses the same class with other ratios and feeds `outputAudio()`
+ * from its own 20 ms pacer, so both engines are measured by the same code.
  */
 export class TcxAudioInterface implements AudioInterface {
     private readonly opts: TcxAudioInterfaceOptions;
     private readonly framer = new PcmFramer(TCX_FRAME_SAMPLES);
-    private readonly up = new Upsampler6x();
-    private readonly down = new Downsampler6x();
+    private readonly up: Resampler;
+    private readonly down: Resampler;
     private readonly maxQueuedFrames: number;
     private readonly queue: Int16Array[] = [];
     private wake: (() => void) | null = null;
@@ -87,6 +95,8 @@ export class TcxAudioInterface implements AudioInterface {
 
     constructor(opts: TcxAudioInterfaceOptions) {
         this.opts = opts;
+        this.up = createUpsampler(opts.inputRatio ?? 6);
+        this.down = createDownsampler(opts.outputRatio ?? 6);
         this.maxQueuedFrames = Math.max(1, Math.ceil(opts.maxInputBacklogMs / FRAME_MS));
     }
 

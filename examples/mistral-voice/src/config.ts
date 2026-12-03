@@ -20,9 +20,63 @@ const vadSchema = z.object({
     hangoverMs: z.number().int().positive().default(300),
 });
 
+const sampleRateSchema = z.union([z.literal(8000), z.literal(16000), z.literal(24000), z.literal(48000)]);
+
+/** Cascade engine: realtime transcription + chat completions + realtime speech, orchestrated by the bridge. */
+const cascadeSchema = z.object({
+    stt: z.object({
+        model: z.string().min(1).default('voxtral-mini-transcribe-realtime-3'),
+        /** Rate sent to transcription; caller audio is 8 kHz and is upsampled (8000 = sent as is). */
+        sampleRate: sampleRateSchema.default(16000),
+        /** Transcription streaming delay (documented range 80-2400 ms): lower is faster, less accurate. */
+        targetStreamingDelayMs: z.number().int().min(80).max(2400).default(240),
+        /** Turn detection thresholds; omitted fields keep the provider defaults. */
+        turnDetection: z.object({
+            startThreshold: z.number().min(0).max(1).optional(),
+            eagerEndThreshold: z.number().min(0).max(1).optional(),
+            endThreshold: z.number().min(0).max(1).optional(),
+            minSilenceMs: z.number().int().positive().optional(),
+            endTimeoutMs: z.number().int().positive().optional(),
+        }).prefault({}),
+    }).prefault({}),
+    /** eager_end: start the LLM on the eager end (speech waits for the confirmed end); end: wait for the end. */
+    startOn: z.enum(['eager_end', 'end']).default('eager_end'),
+    /** After `turn.end`, wait this long for transcript words that lag the turn events. */
+    endSettleMs: z.number().int().min(0).default(150),
+    llm: z.object({
+        /** Defaults to mistral.llmModel, then mistral-small-latest. */
+        model: z.string().min(1).optional(),
+        temperature: z.number().min(0).max(1.5).default(0.3),
+        maxTokens: z.number().int().positive().default(300),
+        /** Appended to mistral.instructions: the reply is spoken, not read. */
+        phoneStyle: z.string().default('Stai parlando al telefono: rispondi in frasi brevi e in testo semplice, senza elenchi, markdown, emoji o abbreviazioni.'),
+        /** Conversation messages kept (system prompt excluded). */
+        maxHistoryMessages: z.number().int().positive().default(24),
+    }).prefault({}),
+    tts: z.object({
+        /** Defaults to mistral.tts.model. */
+        model: z.string().min(1).optional(),
+        /** Rate of the raw PCM (float32) returned by the realtime speech endpoint. */
+        sampleRate: sampleRateSchema.default(24000),
+        streamingMode: z.enum(['responsive', 'long_form']).default('responsive'),
+    }).prefault({}),
+    /** A function with a fixed delay, to measure a turn that calls a tool. */
+    fakeTool: z.object({
+        enabled: z.boolean().default(false),
+        name: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).default('cerca_informazioni_filiale'),
+        description: z.string().min(1).default('Cerca orari, indirizzo e servizi della filiale. Usala quando il cliente chiede informazioni sulla filiale.'),
+        delayMs: z.number().int().min(0).default(300),
+        result: z.string().min(1).default('{"orari":"lun-ven 9-13 e 14:30-18","indirizzo":"Via Roma 1, Cremona"}'),
+        /** Spoken before running the tool (e.g. "Un attimo, verifico."); omitted = no filler. */
+        fillerText: z.string().min(1).optional(),
+    }).prefault({}),
+});
+
 export const configSchema = z.object({
     pbxBase: z.url(),
     agent: appSchema,
+    /** managed: Mistral Voice Agents session (phase 0). cascade: our own STT -> LLM -> TTS pipeline (phase 0b). */
+    engine: z.enum(['managed', 'cascade']).default('managed'),
     mistral: z.object({
         // SDK server keys: global = api.mistral.ai, eu = api.eu.mistral.ai, us = api.us.mistral.ai.
         server: z.enum(['global', 'eu', 'us']).default('eu'),
@@ -61,6 +115,15 @@ export const configSchema = z.object({
         /** Agent output gap that counts as "agent went silent" for the interruption measurement. */
         agentSilenceGapMs: z.number().int().positive().default(400),
     }).prefault({}),
+    cascade: cascadeSchema.prefault({}),
+    /** Optional unit prices to estimate the cost of each cascade call (call_usage.estimatedCost). */
+    pricing: z.object({
+        currency: z.string().min(1).default('EUR'),
+        sttPerMinute: z.number().min(0),
+        llmInputPerMillionTokens: z.number().min(0),
+        llmOutputPerMillionTokens: z.number().min(0),
+        ttsPerMillionChars: z.number().min(0),
+    }).optional(),
     vad: vadSchema.prefault({}),
     metrics: z.object({
         dir: z.string().default('./results'),
@@ -93,6 +156,8 @@ export const configSchema = z.object({
 
 export type PocConfig = z.infer<typeof configSchema>;
 export type BotConfig = NonNullable<PocConfig['bot']>;
+export type CascadeConfig = PocConfig['cascade'];
+export type PricingConfig = NonNullable<PocConfig['pricing']>;
 
 export function parseConfig(raw: unknown): PocConfig {
     const parsed = configSchema.safeParse(raw);

@@ -46,9 +46,16 @@ export interface SessionReadyEvent {
     type: 'session_ready';
     ts: number;
     callId: string;
+    /**
+     * managed: REST session creation. cascade: realtime transcription WebSocket
+     * open (session created).
+     */
     initMs: number;
+    /** managed: WebRTC join. cascade: realtime speech WebSocket open (session updated). */
     connectMs: number;
     serverHost: string;
+    /** Absent in phase-0 files (always the managed session then). */
+    engine?: 'managed' | 'cascade';
 }
 
 export type CallStage = 'setup' | 'init' | 'connect' | 'session' | 'pbx' | 'audio' | 'scenario';
@@ -117,6 +124,55 @@ export interface InterruptionEvent {
     stateChangeAt?: number | null;
 }
 
+/**
+ * Cascade engine only: where the time of one agent reply goes. All instants are
+ * clock timestamps (ms); null when the step did not happen. The reference for
+ * comparing engines stays `turn_latency` (same meter for both).
+ */
+export interface CascadeTurnEvent {
+    type: 'cascade_turn';
+    ts: number;
+    callId: string;
+    turn: number;
+    /** What started the LLM: the eager end (speculative) or the confirmed end. */
+    startedOn: 'eager_end' | 'end';
+    eagerEndAt: number | null;
+    /** `turn.end` received from the transcription stream. */
+    turnEndAt: number | null;
+    llmStartAt: number;
+    llmFirstTextAt: number | null;
+    /** First text handed to the speech stream (never before the turn is confirmed). */
+    ttsStartAt: number | null;
+    ttsFirstAudioAt: number | null;
+    /** Speculative answers discarded because the caller went on (`turn.resume`) or said more. */
+    speculativeDiscarded: number;
+    toolCalls: number;
+    toolMs: number;
+    /** The reply was cut by a barge-in or the end of the call. */
+    cancelled: boolean;
+    userChars: number;
+    agentChars: number;
+}
+
+/** Cascade engine only: consumption of one call, the input of the cost per minute. */
+export interface CallUsageEvent {
+    type: 'call_usage';
+    ts: number;
+    callId: string;
+    engine: 'cascade';
+    durationMs: number;
+    /** Caller audio sent to transcription. */
+    sttAudioMs: number;
+    llmRequests: number;
+    llmPromptTokens: number;
+    llmCompletionTokens: number;
+    ttsChars: number;
+    /** Agent audio received from speech synthesis. */
+    ttsAudioMs: number;
+    /** Only when `pricing` is configured; currency of the configured prices. */
+    estimatedCost?: number;
+}
+
 export interface AvailabilityProbeEvent {
     type: 'availability_probe';
     ts: number;
@@ -164,6 +220,8 @@ export type MetricEvent =
     | CallEndedEvent
     | TurnLatencyEvent
     | InterruptionEvent
+    | CascadeTurnEvent
+    | CallUsageEvent
     | AvailabilityProbeEvent
     | BenchResultEvent
     | HostInfoEvent;

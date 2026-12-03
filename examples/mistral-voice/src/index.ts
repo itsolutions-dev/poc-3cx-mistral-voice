@@ -1,7 +1,7 @@
 import { CallControlClient } from '@3cx/call-control-sdk';
 import { AgentServer } from './bridge/agent-server.ts';
-import { createMistralClient, settingsFromConfig } from './bridge/mistral-session.ts';
 import { loadConfig, requireSecret } from './config.ts';
+import { createEngine } from './engine/create-engine.ts';
 import { errorMessage } from './errors.ts';
 import { createLogger } from './log.ts';
 import { systemClock } from './metrics/clock.ts';
@@ -19,12 +19,11 @@ async function main(): Promise<void> {
     const recorder = new JsonlRecorder(config.metrics.dir, 'agent');
     recorder.record(hostInfo('agent', systemClock));
     const client = new CallControlClient({ pbxBase: config.pbxBase, appId: config.agent.appId, appSecret });
-    const mistral = createMistralClient(mistralApiKey, config.mistral.server);
+    const engine = createEngine(config, mistralApiKey);
 
     const server = new AgentServer({
         client,
-        mistral,
-        settings: settingsFromConfig(config.mistral),
+        engine,
         config,
         recorder,
         clock: systemClock,
@@ -44,7 +43,7 @@ async function main(): Promise<void> {
     await client.connect();
     server.start();
     sampler.start();
-    log.info({ pbx: config.pbxBase, appId: config.agent.appId, server: config.mistral.server, metrics: recorder.path }, 'agent ready');
+    log.info({ pbx: config.pbxBase, appId: config.agent.appId, engine: engine.name, server: config.mistral.server, metrics: recorder.path }, 'agent ready');
 
     let stopping = false;
     const shutdown = async (signal: string): Promise<void> => {

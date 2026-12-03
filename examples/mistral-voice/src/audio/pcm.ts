@@ -45,6 +45,42 @@ export function rmsDbfs(samples: Int16Array): number {
     return 10 * Math.log10(sum / samples.length);
 }
 
+/**
+ * Converts raw 32-bit float little-endian PCM (range -1..1) to 16-bit samples.
+ * Trailing bytes that do not form a whole sample are ignored: callers that
+ * receive arbitrary chunks keep them with `Float32Carry`.
+ */
+export function float32LeToInt16(bytes: Uint8Array): Int16Array {
+    const samples = Math.floor(bytes.byteLength / 4);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, samples * 4);
+    const out = new Int16Array(samples);
+    for (let i = 0; i < samples; i++) out[i] = clampInt16(view.getFloat32(i * 4, true) * 32767);
+    return out;
+}
+
+/** Joins float32 chunks whose boundaries may split a sample. */
+export class Float32Carry {
+    private pending = new Uint8Array(0);
+
+    push(chunk: Uint8Array): Int16Array {
+        const data = this.pending.length === 0 ? chunk : concatBytes(this.pending, chunk);
+        const whole = data.byteLength - (data.byteLength % 4);
+        this.pending = data.slice(whole);
+        return float32LeToInt16(data.subarray(0, whole));
+    }
+
+    reset(): void {
+        this.pending = new Uint8Array(0);
+    }
+}
+
+function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
+    const out = new Uint8Array(a.byteLength + b.byteLength);
+    out.set(a, 0);
+    out.set(b, a.byteLength);
+    return out;
+}
+
 export function clampInt16(value: number): number {
     if (value > 32767) return 32767;
     if (value < -32768) return -32768;

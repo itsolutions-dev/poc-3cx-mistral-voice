@@ -1,18 +1,16 @@
 import type { CallControlClient, Participant } from '@3cx/call-control-sdk';
-import type { Mistral } from '@mistralai/mistralai';
 import type { PocConfig } from '../config.ts';
 import { errorMessage } from '../errors.ts';
 import { maskPhone } from '../log.ts';
 import type { Logger } from '../log.ts';
 import type { Clock } from '../metrics/clock.ts';
 import type { MetricRecorder } from '../metrics/recorder.ts';
+import type { VoiceEngine } from '../engine/voice-engine.ts';
 import { runAgentCall } from './call-bridge.ts';
-import type { SessionSettings } from './mistral-session.ts';
 
 export interface AgentServerDeps {
     client: CallControlClient;
-    mistral: Mistral;
-    settings: SessionSettings;
+    engine: VoiceEngine;
     config: PocConfig;
     recorder: MetricRecorder;
     clock: Clock;
@@ -82,8 +80,7 @@ export class AgentServer {
         const done = runAgentCall({
             participant,
             callId,
-            mistral: this.deps.mistral,
-            settings: this.deps.settings,
+            engine: this.deps.engine,
             bridge: config.bridge,
             vad: config.vad,
             recorder,

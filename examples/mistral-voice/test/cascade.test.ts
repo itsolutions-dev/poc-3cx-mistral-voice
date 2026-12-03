@@ -1,0 +1,486 @@
+import { describe, expect, it } from 'vitest';
+import { Float32Carry, TCX_FRAME_SAMPLES, float32LeToInt16, rmsDbfs } from '../src/audio/pcm.ts';
+import { IntegerDownsampler, IntegerUpsampler, Upsampler6x, createUpsampler } from '../src/audio/resampler.ts';
+import { AgentCallMeter } from '../src/bridge/agent-call-meter.ts';
+import { TcxAudioInterface } from '../src/bridge/tcx-audio-interface.ts';
+import type { PcmSink, PcmSource } from '../src/bridge/tcx-audio-interface.ts';
+import { parseConfig } from '../src/config.ts';
+import type { CascadeConfig } from '../src/config.ts';
+import { CascadeEngine } from '../src/engine/cascade/cascade-engine.ts';
+import { ToolCallAccumulator, mapSttEvent, mapTtsEvent } from '../src/engine/cascade/mistral-adapters.ts';
+import type { ChatMessage, LlmClient, LlmDelta, SttEvent, SttStream, ToolSpec, TtsEvent, TtsStream } from '../src/engine/cascade/ports.ts';
+import { SpeechOutput } from '../src/engine/cascade/speech-output.ts';
+import type { EngineCall } from '../src/engine/voice-engine.ts';
+import { systemClock } from '../src/metrics/clock.ts';
+import { MemoryRecorder } from '../src/metrics/recorder.ts';
+import { createLogger } from '../src/log.ts';
+
+function sine(length: number, period: number, amplitude: number): Int16Array {
+    return Int16Array.from({ length }, (_, i) => Math.round(Math.sin((2 * Math.PI * i) / period) * amplitude));
+}
+
+describe('integer-ratio resamplers', () => {
+    it('keep the ratio-6 behaviour of phase 0', () => {
+        const input = sine(800, 20, 8000);
+        expect(new IntegerUpsampler(6).process(input)).toEqual(new Upsampler6x().process(input));
+    });
+
+    it.each([2, 3])('upsample x%i and back without losing a 400 Hz tone', (ratio) => {
+        const input = sine(1600, 20, 8000); // 400 Hz at 8 kHz
+        const up = new IntegerUpsampler(ratio).process(input);
+        const back = new IntegerDownsampler(ratio).process(up);
+        expect(up).toHaveLength(input.length * ratio);
+        expect(back).toHaveLength(input.length);
+        // Same level once the filters have settled (skip the start-up transient).
+        expect(rmsDbfs(back.subarray(400))).toBeCloseTo(rmsDbfs(input.subarray(400)), 0);
+    });
+
+    it('ratio 1 passes samples through as a copy', () => {
+        const input = sine(160, 20, 1000);
+        const out = createUpsampler(1).process(input);
+        expect(out).toEqual(input);
+        expect(out).not.toBe(input);
+    });
+});
+
+describe('float32 PCM', () => {
+    it('converts to 16-bit and joins samples split across chunks', () => {
+        const f = new Float32Array([0, 0.5, -1, 1]);
+        const bytes = new Uint8Array(f.buffer);
+        expect(Array.from(float32LeToInt16(bytes))).toEqual([0, 16384, -32767, 32767]);
+        const carry = new Float32Carry();
+        const a = carry.push(bytes.subarray(0, 6));
+        const b = carry.push(bytes.subarray(6));
+        expect([...a, ...b]).toEqual([0, 16384, -32767, 32767]);
+    });
+});
+
+describe('SpeechOutput', () => {
+    function pacer() {
+        let now = 0;
+        const frames: Uint8Array[] = [];
+        const out = new SpeechOutput({ frameSamples: 480, emit: (f) => frames.push(f), now: () => now });
+        return { out, frames, setNow: (t: number) => { now = t; } };
+    }
+
+    it('emits one 20 ms frame per 20 ms, silence when nothing is queued', () => {
+        const { out, frames, setNow } = pacer();
+        out.enqueue(sine(480 * 2 + 100, 60, 8000)); // 2 full frames + a partial one
+        out.endUtterance();
+        expect(out.queuedMs).toBe(60);
+        out.tick(); // t=0
+        setNow(45);
+        out.tick(); // t=20, t=40
+        setNow(60);
+        out.tick(); // t=60: queue empty -> silence
+        expect(frames).toHaveLength(4);
+        expect(frames.every((f) => f.byteLength === 960)).toBe(true);
+        expect(frames[3]?.every((b) => b === 0)).toBe(true);
+    });
+
+    it('drops queued audio on clear and does not burst after a long stall', () => {
+        const { out, frames, setNow } = pacer();
+        out.enqueue(sine(480 * 10, 60, 8000));
+        out.clear();
+        expect(out.queuedMs).toBe(0);
+        setNow(1000);
+        out.tick();
+        expect(frames).toHaveLength(1);
+    });
+});
+
+describe('Mistral event mapping', () => {
+    it('maps transcription and turn events', () => {
+        expect(mapSttEvent({ type: 'transcription.text.delta', text: 'ciao' })).toEqual({ kind: 'text', text: 'ciao' });
+        expect(mapSttEvent({ type: 'turn.eager_end', timeS: 1 })).toEqual({ kind: 'eager_end' });
+        expect(mapSttEvent({ type: 'turn.end', timeS: 2, endReason: 'threshold' })).toEqual({ kind: 'turn_end', reason: 'threshold' });
+        expect(mapSttEvent({ type: 'error', error: { message: 'boom', code: 1 } } as never)).toEqual({ kind: 'error', message: 'boom' });
+        expect(mapSttEvent({ type: 'session.updated', raw: {} })).toBeNull();
+        expect(mapSttEvent({ type: 'unknown', raw: {}, error: new Error('socket') })).toEqual({ kind: 'error', message: 'socket' });
+    });
+
+    it('maps speech events', () => {
+        const pcm = new Uint8Array([1, 2, 3, 4]);
+        const ev = mapTtsEvent({ type: 'speech.audio.delta', audioData: Buffer.from(pcm).toString('base64') });
+        expect(ev).toEqual({ kind: 'audio', pcm });
+        expect(mapTtsEvent({ type: 'speech.audio.done', usage: {} })).toEqual({ kind: 'done' });
+    });
+
+    it('joins tool calls split over chunks', () => {
+        const acc = new ToolCallAccumulator();
+        acc.add({ index: 0, id: 'a1', function: { name: 'f', arguments: '{"x":' } });
+        acc.add({ index: 0, function: { name: '', arguments: '1}' } });
+        acc.add({ index: 1, id: 'b1', function: { name: 'g', arguments: { y: 2 } } });
+        expect(acc.take()).toEqual([
+            { id: 'a1', name: 'f', arguments: '{"x":1}' },
+            { id: 'b1', name: 'g', arguments: '{"y":2}' },
+        ]);
+    });
+});
+
+/* ------------------------------------------------------------------ */
+/* CascadeEngine with in-memory providers                              */
+/* ------------------------------------------------------------------ */
+
+class AsyncQueue<T> implements AsyncIterable<T> {
+    private readonly items: T[] = [];
+    private waiting: ((r: IteratorResult<T>) => void) | null = null;
+    private closed = false;
+
+    push(item: T): void {
+        if (this.waiting !== null) {
+            const w = this.waiting;
+            this.waiting = null;
+            w({ value: item, done: false });
+        } else this.items.push(item);
+    }
+
+    close(): void {
+        this.closed = true;
+        const w = this.waiting;
+        this.waiting = null;
+        w?.({ value: undefined, done: true });
+    }
+
+    [Symbol.asyncIterator](): AsyncIterator<T> {
+        return {
+            next: () => {
+                const item = this.items.shift();
+                if (item !== undefined) return Promise.resolve({ value: item, done: false });
+                if (this.closed) return Promise.resolve({ value: undefined, done: true });
+                return new Promise((resolve) => {
+                    this.waiting = resolve;
+                });
+            },
+        };
+    }
+}
+
+class FakeStt implements SttStream {
+    readonly queue = new AsyncQueue<SttEvent>();
+    audioBytes = 0;
+    sendAudio(pcm: Uint8Array): Promise<void> {
+        this.audioBytes += pcm.byteLength;
+        return Promise.resolve();
+    }
+    end(): Promise<void> {
+        this.queue.push({ kind: 'done', audioSeconds: 1.5 });
+        return Promise.resolve();
+    }
+    close(): Promise<void> {
+        this.queue.close();
+        return Promise.resolve();
+    }
+    events(): AsyncIterable<SttEvent> {
+        return this.queue;
+    }
+}
+
+/** Speaks every flushed generation as `audioMs` of a loud tone (float32, 24 kHz). */
+class FakeTts implements TtsStream {
+    readonly queue = new AsyncQueue<TtsEvent>();
+    readonly texts: string[] = [];
+    readonly generations: string[] = [];
+    closed = false;
+    private current = '';
+    private readonly audioMs: number;
+    /** true: `done` is sent only by `release()`, as for a generation still in progress. */
+    private readonly holdDone: boolean;
+    constructor(audioMs: number, holdDone = false) {
+        this.audioMs = audioMs;
+        this.holdDone = holdDone;
+    }
+    release(): void {
+        this.queue.push({ kind: 'done' });
+    }
+    sendText(text: string): Promise<void> {
+        this.texts.push(text);
+        this.current += text;
+        // First audio after the first words, as the realtime endpoint does.
+        if (this.current === text) this.queue.push({ kind: 'audio', pcm: tone(20) });
+        return Promise.resolve();
+    }
+    flush(): Promise<void> {
+        this.generations.push(this.current);
+        this.current = '';
+        this.queue.push({ kind: 'audio', pcm: tone(this.audioMs) });
+        if (!this.holdDone) this.queue.push({ kind: 'done' });
+        return Promise.resolve();
+    }
+    close(): Promise<void> {
+        this.closed = true;
+        this.queue.close();
+        return Promise.resolve();
+    }
+    events(): AsyncIterable<TtsEvent> {
+        return this.queue;
+    }
+}
+
+function tone(ms: number): Uint8Array {
+    const n = (24_000 * ms) / 1000;
+    const f = Float32Array.from({ length: n }, (_, i) => 0.5 * Math.sin((2 * Math.PI * i) / 60));
+    return new Uint8Array(f.buffer);
+}
+
+/** Answers each request with the next scripted list of deltas. */
+class FakeLlm implements LlmClient {
+    readonly requests: ChatMessage[][] = [];
+    private readonly script: LlmDelta[][];
+    private readonly delayMs: number;
+    constructor(script: LlmDelta[][], delayMs = 5) {
+        this.script = script;
+        this.delayMs = delayMs;
+    }
+    async *stream(messages: readonly ChatMessage[], _tools: readonly ToolSpec[], signal: AbortSignal): AsyncIterable<LlmDelta> {
+        this.requests.push([...messages]);
+        const deltas = this.script[this.requests.length - 1] ?? [{ kind: 'text', text: 'Va bene.' }];
+        for (const d of deltas) {
+            await new Promise((r) => setTimeout(r, this.delayMs));
+            if (signal.aborted) return;
+            yield d;
+        }
+    }
+}
+
+class FakeSink implements PcmSink {
+    bytes = 0;
+    /** Writes carrying speech (silent frames inside the hangover are written too). */
+    loudWrites = 0;
+    clears = 0;
+    bufferedBytes = 0;
+    write(chunk: Buffer): void {
+        this.bytes += chunk.length;
+        const samples = new Int16Array(chunk.buffer, chunk.byteOffset, chunk.length / 2);
+        if (rmsDbfs(samples) > -45) this.loudWrites++;
+    }
+    clear(): void {
+        this.clears++;
+    }
+}
+
+/** A 3CX caller that stays silent until the stream is destroyed. */
+function silentCaller(): PcmSource {
+    let stop: () => void = () => undefined;
+    const stopped = new Promise<void>((r) => {
+        stop = r;
+    });
+    return {
+        [Symbol.asyncIterator]: () => ({
+            next: async (): Promise<IteratorResult<Uint8Array>> => {
+                await stopped;
+                return { value: undefined, done: true };
+            },
+        }),
+        destroy: () => stop(),
+    };
+}
+
+function cascadeConfig(overrides: Record<string, unknown> = {}): CascadeConfig {
+    const config = parseConfig({
+        pbxBase: 'https://pbx.example.com',
+        agent: { appId: 'aiagent' },
+        engine: 'cascade',
+        mistral: { instructions: 'Sei un assistente.', tts: { voiceId: 'v' } },
+        cascade: { endSettleMs: 0, ...overrides },
+    });
+    return config.cascade;
+}
+
+function setup(opts: { llm: FakeLlm; cascade?: CascadeConfig; ttsAudioMs?: number; holdDone?: boolean; welcome?: string; sttFails?: boolean }) {
+    const recorder = new MemoryRecorder();
+    const stt = new FakeStt();
+    const ttsConnections: FakeTts[] = [];
+    const sink = new FakeSink();
+    const engine = new CascadeEngine({
+        stt: () => (opts.sttFails === true ? Promise.reject(new Error('401')) : Promise.resolve(stt)),
+        tts: () => {
+            // Only the first connection holds `done`: replacements behave normally.
+            const t = new FakeTts(opts.ttsAudioMs ?? 100, opts.holdDone === true && ttsConnections.length === 0);
+            ttsConnections.push(t);
+            return Promise.resolve(t);
+        },
+        llm: opts.llm,
+        settings: { instructions: 'Sei un assistente.', welcomeMessage: opts.welcome, allowInterruptions: true },
+        cascade: opts.cascade ?? cascadeConfig(),
+        serverHost: 'api.mistral.ai',
+    });
+    const meter = new AgentCallMeter({
+        callId: 'c1',
+        vad: { thresholdDbfs: -45, minSpeechMs: 100, hangoverMs: 300, frameMs: 20 },
+        agentSilenceGapMs: 400,
+        interruptionWindowMs: 3000,
+        recorder,
+    });
+    const audio = new TcxAudioInterface({
+        openInput: () => Promise.resolve(silentCaller()),
+        sink,
+        meter,
+        clock: systemClock,
+        dropSilentFrames: true,
+        outputSilenceDbfs: -45,
+        silenceHangoverMs: 400,
+        maxOutputBufferMs: 500,
+        postInterruptMuteMs: 0,
+        localBargeInMuteMs: 0,
+        maxInputBacklogMs: 200,
+        inputRatio: engine.inputRatio,
+        outputRatio: engine.outputRatio,
+    });
+    const hangup = new AbortController();
+    const call: EngineCall = { callId: 'c1', audio, meter, recorder, clock: systemClock, log: createLogger({ name: 'test', level: 'silent' }), callerGone: hangup.signal };
+    const done = engine.run(call);
+    return { recorder, stt, ttsConnections, sink, done, hangup, tts: () => ttsConnections.at(-1) as FakeTts };
+}
+
+async function waitFor(cond: () => boolean, timeoutMs = 2000): Promise<void> {
+    const start = Date.now();
+    while (!cond()) {
+        if (Date.now() - start > timeoutMs) throw new Error('timeout');
+        await new Promise((r) => setTimeout(r, 5));
+    }
+}
+
+function say(stt: FakeStt, ...events: SttEvent[]): void {
+    for (const e of events) stt.queue.push(e);
+}
+
+describe('CascadeEngine', () => {
+    it('speaks the welcome, answers a turn and records session, turn and usage', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Siamo aperti ' }, { kind: 'text', text: 'dalle 9.' }, { kind: 'usage', promptTokens: 40, completionTokens: 6 }]]);
+        const t = setup({ llm, welcome: 'Buongiorno.' });
+        await waitFor(() => t.tts().generations.length === 1);
+        expect(t.tts().generations[0]).toBe('Buongiorno.');
+
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Quali ' }, { kind: 'text', text: 'orari?' }, { kind: 'eager_end' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.tts().generations.length === 2);
+        expect(t.tts().generations[1]).toBe('Siamo aperti dalle 9.');
+        expect(llm.requests[0]?.at(-1)).toEqual({ role: 'user', content: 'Quali orari?' });
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 1);
+        await waitFor(() => t.sink.bytes > 0);
+
+        t.hangup.abort();
+        expect(await t.done).toBe('caller_hangup');
+        const turn = t.recorder.ofType('cascade_turn')[0];
+        expect(turn).toMatchObject({ turn: 1, startedOn: 'eager_end', speculativeDiscarded: 0, cancelled: false, userChars: 12, agentChars: 21 });
+        expect(turn?.ttsFirstAudioAt).not.toBeNull();
+        expect(t.recorder.ofType('session_ready')[0]).toMatchObject({ engine: 'cascade', serverHost: 'api.mistral.ai' });
+        expect(t.recorder.ofType('call_usage')[0]).toMatchObject({ sttAudioMs: 1500, llmRequests: 1, llmPromptTokens: 40, llmCompletionTokens: 6, ttsChars: 32 });
+        expect(t.tts().closed).toBe(true);
+    });
+
+    it('keeps a valid history: welcome in the system prompt, user and assistant alternating', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Dalle 9.' }], [{ kind: 'text', text: 'In via Roma.' }]]);
+        const t = setup({ llm, welcome: 'Buongiorno.' });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Orari?' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 1);
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Indirizzo?' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => llm.requests.length === 2);
+        const roles = llm.requests[1]?.map((m) => m.role);
+        expect(roles).toEqual(['system', 'user', 'assistant', 'user']);
+        expect(llm.requests[1]?.[0]?.content).toContain('Buongiorno.');
+        t.hangup.abort();
+        await t.done;
+    });
+
+    it('discards the speculative answer when the caller goes on after an eager end', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Prima.' }], [{ kind: 'text', text: 'Seconda.' }]], 30);
+        const t = setup({ llm });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Quali orari' }, { kind: 'eager_end' });
+        await waitFor(() => llm.requests.length === 1);
+        say(t.stt, { kind: 'resume' }, { kind: 'text', text: ' il sabato?' }, { kind: 'eager_end' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.tts().generations.length === 1);
+        expect(t.tts().generations[0]).toBe('Seconda.');
+        expect(llm.requests[1]?.at(-1)).toEqual({ role: 'user', content: 'Quali orari il sabato?' });
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 1);
+        expect(t.recorder.ofType('cascade_turn')[0]).toMatchObject({ speculativeDiscarded: 1, startedOn: 'eager_end' });
+        t.hangup.abort();
+        await t.done;
+    });
+
+    it('restarts the answer when words arrive after the eager end', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Prima.' }], [{ kind: 'text', text: 'Giusta.' }]]);
+        const t = setup({ llm });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Orari' }, { kind: 'eager_end' }, { kind: 'text', text: ' di Cremona?' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.tts().generations.length === 1);
+        expect(t.tts().generations[0]).toBe('Giusta.');
+        expect(llm.requests[1]?.at(-1)).toEqual({ role: 'user', content: 'Orari di Cremona?' });
+        t.hangup.abort();
+        await t.done;
+    });
+
+    it('on a barge-in during synthesis stops the reply, clears 3CX and replaces the speech connection', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Una risposta molto lunga.' }]]);
+        const t = setup({ llm, ttsAudioMs: 3000, holdDone: true });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Mi spieghi tutto?' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.sink.bytes > 0);
+        const first = t.tts();
+        say(t.stt, { kind: 'turn_start' });
+        await waitFor(() => t.ttsConnections.length === 2);
+        expect(first.closed).toBe(true);
+        expect(t.sink.clears).toBeGreaterThanOrEqual(1);
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 1);
+        expect(t.recorder.ofType('cascade_turn')[0]).toMatchObject({ cancelled: true });
+        // The next turn is answered on the new connection.
+        say(t.stt, { kind: 'text', text: 'Solo gli orari.' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.tts().generations.length === 1);
+        expect(t.tts()).not.toBe(first);
+        t.hangup.abort();
+        await t.done;
+    });
+
+    it('on a barge-in after synthesis only drops the queued audio (no new connection needed)', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Una risposta molto lunga.' }]]);
+        const t = setup({ llm, ttsAudioMs: 3000 });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Mi spieghi tutto?' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.sink.bytes > 0 && t.recorder.ofType('cascade_turn').length === 1);
+        say(t.stt, { kind: 'turn_start' });
+        await waitFor(() => t.sink.clears >= 1);
+        expect(t.ttsConnections).toHaveLength(1);
+        const loud = t.sink.loudWrites;
+        await new Promise((r) => setTimeout(r, 100));
+        // Nothing more played; at most one frame carries the 3 ms tail of the resampling filter.
+        expect(t.sink.loudWrites).toBeLessThanOrEqual(loud + 1);
+        t.hangup.abort();
+        await t.done;
+    });
+
+    it('runs a tool once the turn is confirmed, with a filler, and answers with its result', async () => {
+        const llm = new FakeLlm([
+            [{ kind: 'tool_calls', calls: [{ id: 't1', name: 'cerca_informazioni_filiale', arguments: '{}' }] }],
+            [{ kind: 'text', text: 'Apriamo alle 9.' }],
+        ]);
+        const cascade = cascadeConfig({ fakeTool: { enabled: true, delayMs: 50, fillerText: 'Un attimo.' } });
+        const t = setup({ llm, cascade });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Orari?' }, { kind: 'eager_end' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 1);
+        expect(t.tts().generations[0]).toBe('Un attimo. Apriamo alle 9.');
+        const second = llm.requests[1] ?? [];
+        expect(second.at(-1)).toMatchObject({ role: 'tool', toolCallId: 't1', name: 'cerca_informazioni_filiale' });
+        const turn = t.recorder.ofType('cascade_turn')[0];
+        expect(turn?.toolCalls).toBe(1);
+        expect(turn?.toolMs).toBeGreaterThanOrEqual(40);
+        t.hangup.abort();
+        await t.done;
+    });
+
+    it('ends with init_failed when transcription cannot connect, closing the speech connection', async () => {
+        const t = setup({ llm: new FakeLlm([]), sttFails: true });
+        expect(await t.done).toBe('init_failed');
+        expect(t.recorder.ofType('call_error')[0]).toMatchObject({ stage: 'init', fatal: true });
+        expect(t.tts().closed).toBe(true);
+    });
+});
+
+describe('config', () => {
+    it('defaults to the managed engine and fills the cascade defaults', () => {
+        const config = parseConfig({
+            pbxBase: 'https://pbx.example.com',
+            agent: { appId: 'aiagent' },
+            mistral: { instructions: 'x', tts: { voiceId: 'v' } },
+        });
+        expect(config.engine).toBe('managed');
+        expect(config.cascade).toMatchObject({ startOn: 'eager_end', stt: { sampleRate: 16000 }, tts: { sampleRate: 24000 } });
+        expect(TCX_FRAME_SAMPLES * (config.cascade.stt.sampleRate / 8000)).toBe(320);
+    });
+});

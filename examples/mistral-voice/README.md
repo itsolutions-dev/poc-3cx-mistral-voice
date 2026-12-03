@@ -39,7 +39,57 @@ Caller ── 3CX ── Programmable Extension (agent) ── this bridge ─�
   "sì"), the agent resumes after the mute and the caller loses that part of the sentence. On real lines,
   echo of the agent's own voice could trigger it: check `vad.thresholdDbfs` before enabling it in production.
   The agent's `call_ended` records `localBargeIns`, and the report breaks interruption runs down one by one.
-- No tools in phase 0.
+- No tools in phase 0 (the cascade engine has a fake tool for phase 0b, see below).
+
+## Phase 0b: cascade engine
+
+`engine: cascade` in `config.yaml` replaces the Mistral voice session with our own pipeline, to
+check whether it meets the latency target (end-to-end p50 ≤ 1.5 s, p95 ≤ 2.5 s at 10 calls,
+bot side) where the managed session did not (p50 3.3–3.8 s).
+
+```
+Caller ── 3CX ── bridge ─┬─ realtime transcription (WebSocket, 16 kHz, turn detection)
+                         ├─ chat completions, streamed (function calling)
+                         └─ realtime speech (WebSocket, float32 24 kHz) ── 20 ms pacer ── 3CX
+```
+
+- The 3CX side, the meter and the reports are the same code for both engines (`TcxAudioInterface`
+  with other resampling ratios), so `turn_latency` and `interruption` compare directly.
+- Turn taking uses Voxtral's turn events. On `turn.eager_end` the LLM starts on the text so far
+  (speculative); nothing is spoken until `turn.end` (+ `endSettleMs`). A `turn.resume`, or words
+  that change the text, discard the speculative answer and start a new one.
+- Speech is paced at one 20 ms frame every 20 ms, like the session mixer: synthesis is faster than
+  real time, and writing it in bursts would overflow the 3CX buffer cap.
+- Barge-in: Voxtral's `turn.start` while the agent is audible stops the reply, clears the 3CX
+  buffer and, if synthesis is still running, replaces the speech connection (the protocol has no
+  cancel). `bridge.localBargeInMuteMs` works as with the managed session.
+- Tools run only after `turn.end`. `cascade.fakeTool` adds one function with a fixed delay and an
+  optional filler phrase, to measure a turn that calls a tool.
+- No WebRTC and no LiveKit native threads. The 10-session limit is on voice sessions, which this
+  engine does not open; per-model rate limits still apply and are measured in the runs.
+
+Extra events in the agent's JSONL (not yet in `yarn report`):
+
+| Event | What for |
+| ----- | -------- |
+| `cascade_turn` | per reply: eager end, turn end, LLM first text, TTS first audio, speculative answers discarded, tool time |
+| `call_usage` | per call: audio seconds transcribed, LLM tokens, TTS characters, estimated cost if `pricing` is set |
+| `session_ready` | `initMs` = transcription socket, `connectMs` = speech socket, `engine: cascade` |
+
+Runs for phase 0b (agent on the Linux server, bot on an always-on host, one agent per Client ID):
+
+```bash
+yarn loadtest --scenario concurrency --calls 1 --duration 180
+yarn loadtest --scenario concurrency --calls 5 --duration 180
+yarn loadtest --scenario concurrency --calls 10 --duration 180
+yarn loadtest --scenario interruption --trials 20
+# with cascade.fakeTool.enabled: true and delayMs 300, then 1000
+yarn loadtest --scenario concurrency --calls 5 --duration 180
+```
+
+Not verified before the first live run: that transcription accepts 16 kHz (or 8 kHz) PCM, that the
+speech endpoint accepts the voice id used by the session, the PCM rate (24 kHz assumed from the
+documented WAV rate), and that both endpoints answer on `server: eu`.
 
 ## Requirements
 
@@ -146,7 +196,10 @@ If the agent and the bot run on different hosts, copy both `results/` directorie
 | ---- | ---- |
 | `src/index.ts` | Agent entry point (composition root) |
 | `src/bridge/agent-server.ts` | Accepts calls, concurrency limit, one bridge per call |
-| `src/bridge/call-bridge.ts` | One call: init → connect → wait → `finally` close |
+| `src/bridge/call-bridge.ts` | One call: audio + meter, runs the engine, records the end |
+| `src/engine/voice-engine.ts` | Engine contract (`VoiceEngine`) and shared helpers |
+| `src/engine/managed-session-engine.ts` | Mistral voice session: init → connect → wait → `finally` close |
+| `src/engine/cascade/*` | Cascade engine: orchestration, 20 ms speech pacer, Mistral adapters, ports |
 | `src/bridge/tcx-audio-interface.ts` | Mistral `AudioInterface` backed by a 3CX participant |
 | `src/bridge/agent-call-meter.ts` | Agent-side latency and interruption measurement |
 | `src/bridge/mistral-session.ts` | Mistral client and `init()` request |
