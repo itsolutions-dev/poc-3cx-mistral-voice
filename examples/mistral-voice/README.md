@@ -60,9 +60,17 @@ Caller ── 3CX ── bridge ─┬─ realtime transcription (WebSocket, 16 
   that change the text, discard the speculative answer and start a new one.
 - Speech is paced at one 20 ms frame every 20 ms, like the session mixer: synthesis is faster than
   real time, and writing it in bursts would overflow the 3CX buffer cap.
-- Barge-in: Voxtral's `turn.start` while the agent is audible stops the reply, clears the 3CX
-  buffer and, if synthesis is still running, replaces the speech connection (the protocol has no
-  cancel). `bridge.localBargeInMuteMs` works as with the managed session.
+- Barge-in: Voxtral's `turn.start`, or the bridge's own VAD (`bridge.localBargeInMuteMs` > 0), while
+  the agent speaks **pauses** the reply at once: the 3CX buffer is cleared, the paced speech keeps its
+  queue. The reply is cancelled only when the transcript of the caller's turn reaches
+  `cascade.bargeIn.minWords` (2) words; then, if synthesis is still running, the speech connection is
+  replaced (the protocol has no cancel). With fewer words (a voice in the background, noise, "sì"), or
+  no transcription turn within `resumeAfterMs`, the reply resumes where it stopped. A short answer over
+  the last second of a reply is a new turn; a reply the caller has not heard yet is replaced by any word.
+  `bridge.localBargeInDbfs` (e.g. -35) sets the level a voice must reach for the local barge-in, so a
+  distant voice does not pause the agent; `call_ended.inLevelHistDbfs` shows the caller levels to set it.
+- Speculative answers are compared with the final transcript on their words only (Voxtral often sends
+  the final punctuation after the eager end), and restarted as soon as a word arrives after it.
 - Tools run only after `turn.end`. `cascade.fakeTool` adds one function with a fixed delay and an
   optional filler phrase, to measure a turn that calls a tool.
 - No WebRTC and no LiveKit native threads. The 10-session limit is on voice sessions, which this
@@ -74,6 +82,7 @@ Extra events in the agent's JSONL (not yet in `yarn report`):
 | ----- | -------- |
 | `cascade_turn` | per reply: eager end, turn end, LLM first text, TTS first audio, speculative answers discarded, tool time |
 | `call_usage` | per call: audio transcribed (from the bytes sent, plus Mistral's whole-second usage), LLM tokens, TTS characters, estimated cost if `pricing` is set |
+| `cascade_barge_in` | per paused reply: source (local VAD or transcription), words heard, cancelled or resumed, time to decide |
 | `preflight_check` | `yarn preflight` only: one endpoint check (server, model, timings, formats) |
 | `session_ready` | `initMs` = transcription socket, `connectMs` = speech socket, `engine: cascade` |
 

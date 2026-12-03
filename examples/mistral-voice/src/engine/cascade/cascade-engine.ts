@@ -2,10 +2,11 @@ import { Float32Carry } from '../../audio/pcm.ts';
 import type { CascadeConfig, PricingConfig } from '../../config.ts';
 import { errorMessage } from '../../errors.ts';
 import { maskText } from '../../log.ts';
-import type { CallUsageEvent, CascadeTurnEvent } from '../../metrics/events.ts';
+import type { CallUsageEvent, CascadeBargeInEvent, CascadeTurnEvent } from '../../metrics/events.ts';
 import { callerHangup, recordCallError, round2 } from '../voice-engine.ts';
 import type { EngineCall, VoiceEngine } from '../voice-engine.ts';
 import { SpeechOutput } from './speech-output.ts';
+import { countWords, sameWords } from './text.ts';
 import type { ChatMessage, LlmClient, LlmToolCall, SttConnector, SttStream, ToolSpec, TtsConnector, TtsStream } from './ports.ts';
 
 export interface CascadeSettings {
@@ -29,6 +30,13 @@ export interface CascadeEngineDeps {
 const MAX_LLM_ROUNDS = 3;
 /** Wait for the transcription usage (`done`) at hang-up. */
 const STT_DONE_TIMEOUT_MS = 1000;
+/** A paused reply resumes after this long even if the caller's turn never ends. */
+const HOLD_MAX_MS = 5000;
+/**
+ * A reply with this little audio left is ending: a short answer over its tail ("Sì.") is a
+ * new turn, not a backchannel (the agent often ends with a question).
+ */
+const REPLY_TAIL_MS = 1000;
 
 /**
  * Our own pipeline: Voxtral realtime transcription (with its turn detection) ->
@@ -83,9 +91,28 @@ interface Reply {
         ttsStartAt: number | null;
         ttsFirstAudioAt: number | null;
         speculativeDiscarded: number;
+        specDiscardedResume: number;
+        specDiscardedText: number;
         toolCalls: number;
         toolMs: number;
     };
+}
+
+type DiscardReason = 'resume' | 'text' | 'other';
+
+/**
+ * A possible barge-in: the reply is paused (its audio kept), and cancelled only if
+ * the transcription confirms the caller is talking to the agent.
+ */
+interface Hold {
+    reply: Reply;
+    at: number;
+    source: 'local' | 'stt';
+    /** The caller could hear the reply when it was paused. */
+    audible: boolean;
+    /** The transcription opened a turn: its end decides. */
+    sttTurn: boolean;
+    timer: ReturnType<typeof setTimeout> | null;
 }
 
 /** State of one call. Every handler runs on the event loop: no locking needed. */
@@ -107,7 +134,8 @@ class CascadeCall {
     private turn = 0;
     private userText = '';
     private eagerEndAt: number | null = null;
-    private discardedThisTurn = 0;
+    private readonly discarded = { resume: 0, text: 0, other: 0 };
+    private hold: Hold | null = null;
     private settleTimer: ReturnType<typeof setTimeout> | null = null;
     /** The reply being generated or spoken (at most one). */
     private active: Reply | null = null;
@@ -196,6 +224,7 @@ class CascadeCall {
         const fatal = new Promise<string>((resolve) => {
             this.fatal = resolve;
         });
+        call.audio.setLocalBargeInHandler((at) => this.onLocalBargeIn(at));
         await call.audio.start();
         this.output.start();
         const pump = this.pumpAudio(stt).then(() => 'audio_ended', (err: unknown) => {
@@ -228,6 +257,7 @@ class CascadeCall {
             switch (event.kind) {
                 case 'text':
                     this.userText += event.text;
+                    this.onText();
                     break;
                 case 'turn_start':
                     this.onTurnStart();
@@ -237,7 +267,7 @@ class CascadeCall {
                     break;
                 case 'resume':
                     this.eagerEndAt = null;
-                    this.discardSpeculative();
+                    this.discardSpeculative('resume');
                     break;
                 case 'turn_end':
                     this.onTurnEnd();
@@ -262,20 +292,39 @@ class CascadeCall {
         if (this.settleTimer !== null) {
             clearTimeout(this.settleTimer);
             this.settleTimer = null;
-            this.discardSpeculative();
+            this.discardSpeculative('other');
         }
-        // A reply still generating or playing answers a turn the caller is now extending or
-        // interrupting: stop it. It counts as a barge-in only if the caller could hear it.
+        // A reply still generating or playing may answer a turn the caller is now extending or
+        // interrupting, or the "turn" may be a voice in the background: pause it until words decide.
         const reply = this.active;
         if (reply !== null && !reply.cancelled && this.deps.settings.allowInterruptions && !this.isReplyFinished(reply)) {
-            this.cancelReply(reply, this.isReplyAudible(reply));
+            this.startHold(reply, 'stt');
+        }
+    }
+
+    /** The bridge's VAD heard the caller over the agent (the 3CX buffer is already cleared). */
+    private onLocalBargeIn(at: number): void {
+        const reply = this.active;
+        if (this.ending || reply === null || reply.cancelled || !this.deps.settings.allowInterruptions || !this.isReplyAudible(reply)) return;
+        this.startHold(reply, 'local', at);
+    }
+
+    private onText(): void {
+        const hold = this.hold;
+        if (hold !== null && countWords(this.userText) >= this.wordsToConfirm(hold)) this.confirmBargeIn();
+        // Words after the eager end: answer the longer text now rather than at turn.end.
+        const spec = this.speculative;
+        if (spec !== null && !spec.cancelled && this.hold === null && !sameWords(spec.userText ?? '', this.userText)) {
+            this.discardReply(spec, 'text');
+            this.speculative = this.startReply(this.userText.trim(), null, true);
         }
     }
 
     private onEagerEnd(): void {
         const now = this.call.clock.now();
         this.eagerEndAt = now;
-        if (this.cfg.startOn !== 'eager_end' || this.speculative !== null) return;
+        // While a reply is paused the turn may be background noise: wait for the words.
+        if (this.cfg.startOn !== 'eager_end' || this.speculative !== null || this.hold !== null) return;
         const text = this.userText.trim();
         if (text === '') return;
         this.speculative = this.startReply(text, null, true);
@@ -297,24 +346,40 @@ class CascadeCall {
         const eagerEndAt = this.eagerEndAt;
         this.userText = '';
         this.eagerEndAt = null;
+        const hold = this.hold;
+        if (hold !== null) {
+            const words = countWords(text);
+            const r = hold.reply;
+            const ending = words > 0 && r.llmDone && r.ttsDone && this.output.queuedMs <= REPLY_TAIL_MS;
+            if (words < this.wordsToConfirm(hold) && !ending) {
+                // Background voice, noise or a backchannel ("sì") over the agent: not a turn.
+                this.discardSpeculative('other');
+                this.resetDiscarded();
+                this.endHold('resumed', words);
+                return;
+            }
+            this.confirmBargeIn();
+        }
         if (text === '') {
-            this.discardSpeculative();
+            this.discardSpeculative('other');
             return;
         }
         this.call.log.debug({ text: maskText(text) }, 'caller turn');
         const spec = this.speculative;
         this.speculative = null;
         let reply: Reply;
-        if (spec !== null && spec.userText === text && !spec.cancelled) {
+        if (spec !== null && sameWords(spec.userText ?? '', text) && !spec.cancelled) {
             reply = spec;
         } else {
-            if (spec !== null) this.discardReply(spec);
+            if (spec !== null) this.discardReply(spec, 'text');
             reply = this.startReply(text, null, false);
         }
         reply.metrics.turnEndAt = turnEndAt;
         reply.metrics.eagerEndAt = eagerEndAt;
-        reply.metrics.speculativeDiscarded = this.discardedThisTurn;
-        this.discardedThisTurn = 0;
+        reply.metrics.speculativeDiscarded = this.discarded.resume + this.discarded.text + this.discarded.other;
+        reply.metrics.specDiscardedResume = this.discarded.resume;
+        reply.metrics.specDiscardedText = this.discarded.text;
+        this.resetDiscarded();
         this.commitUser(text);
         this.confirmReply(reply);
     }
@@ -331,7 +396,7 @@ class CascadeCall {
         });
         const reply: Reply = {
             id: this.nextReplyId++,
-            turn: userText === null ? 0 : ++this.turn,
+            turn: 0, // numbered when confirmed (speculative replies are not turns)
             userText,
             speculative,
             confirmed: false,
@@ -356,6 +421,8 @@ class CascadeCall {
                 ttsStartAt: null,
                 ttsFirstAudioAt: null,
                 speculativeDiscarded: 0,
+                specDiscardedResume: 0,
+                specDiscardedText: 0,
                 toolCalls: 0,
                 toolMs: 0,
             },
@@ -390,6 +457,7 @@ class CascadeCall {
     }
 
     private confirmReply(reply: Reply): void {
+        reply.turn = ++this.turn;
         this.becomeActive(reply);
         reply.confirmed = true;
         reply.confirm();
@@ -588,12 +656,14 @@ class CascadeCall {
      */
     private cancelReply(reply: Reply, bargeIn: boolean): void {
         if (reply.cancelled) return;
+        if (this.hold?.reply === reply) this.endHold('replaced', countWords(this.userText));
         reply.cancelled = true;
         reply.abort.abort();
         const now = this.call.clock.now();
         const generating = reply.ttsStarted && !reply.ttsDone;
         if (reply === this.active) {
             this.output.clear();
+            this.output.resume();
             if (bargeIn) {
                 this.call.meter.onAgentStateChanged('speaking', 'listening', now);
                 this.call.audio.interrupt(now);
@@ -609,18 +679,88 @@ class CascadeCall {
         this.call.log.debug({ reply: reply.id, bargeIn }, 'reply cancelled');
     }
 
-    private discardSpeculative(): void {
+    private discardSpeculative(reason: DiscardReason): void {
         const spec = this.speculative;
         if (spec === null) return;
         this.speculative = null;
-        this.discardReply(spec);
+        this.discardReply(spec, reason);
     }
 
-    private discardReply(reply: Reply): void {
+    private discardReply(reply: Reply, reason: DiscardReason): void {
         if (reply.cancelled) return;
         reply.cancelled = true;
         reply.abort.abort();
-        this.discardedThisTurn++;
+        this.discarded[reason]++;
+    }
+
+    private resetDiscarded(): void {
+        this.discarded.resume = 0;
+        this.discarded.text = 0;
+        this.discarded.other = 0;
+    }
+
+    /** A caller who heard the reply must say `minWords`; one who did not is taking a new turn with any word. */
+    private wordsToConfirm(hold: Hold): number {
+        return hold.audible ? this.cfg.bargeIn.minWords : 1;
+    }
+
+    /** Pauses the reply at once; words, the turn end or a timer decide what follows. */
+    private startHold(reply: Reply, source: Hold['source'], at = this.call.clock.now()): void {
+        const current = this.hold;
+        if (current !== null) {
+            if (source === 'stt') current.sttTurn = true;
+            return;
+        }
+        const audible = this.isReplyAudible(reply);
+        this.output.pause();
+        // The local barge-in has already cleared 3CX; a turn from the transcription has not.
+        if (audible && source === 'stt') this.call.audio.clearOutput();
+        const hold: Hold = { reply, at, source, audible, sttTurn: source === 'stt', timer: null };
+        hold.timer = setTimeout(() => this.onHoldTimer(hold), this.cfg.bargeIn.resumeAfterMs);
+        this.hold = hold;
+        this.call.log.debug({ reply: reply.id, source, audible }, 'reply paused');
+    }
+
+    private onHoldTimer(hold: Hold): void {
+        if (this.hold !== hold) return;
+        hold.timer = null;
+        const left = HOLD_MAX_MS - (this.call.clock.now() - hold.at);
+        // Only the local VAD heard something, or the turn never ended: resume.
+        if (!hold.sttTurn || left <= 0) {
+            this.endHold('resumed', countWords(this.userText));
+            return;
+        }
+        hold.timer = setTimeout(() => this.onHoldTimer(hold), left);
+    }
+
+    /** Enough words over the paused reply: it was a real interruption. */
+    private confirmBargeIn(): void {
+        const hold = this.hold;
+        if (hold === null) return;
+        this.endHold('cancelled', countWords(this.userText));
+        this.cancelReply(hold.reply, hold.audible);
+    }
+
+    private endHold(outcome: CascadeBargeInEvent['outcome'], words: number): void {
+        const hold = this.hold;
+        if (hold === null) return;
+        this.hold = null;
+        if (hold.timer !== null) clearTimeout(hold.timer);
+        this.output.resume();
+        const event: CascadeBargeInEvent = {
+            type: 'cascade_barge_in',
+            ts: this.call.clock.now(),
+            callId: this.call.callId,
+            at: hold.at,
+            source: hold.source,
+            audible: hold.audible,
+            sttTurn: hold.sttTurn,
+            outcome,
+            words,
+            decidedMs: round2(this.call.clock.now() - hold.at),
+        };
+        this.call.recorder.record(event);
+        this.call.log.debug({ reply: hold.reply.id, outcome, words }, 'barge-in decided');
     }
 
     /** Two caller turns in a row (the reply in between was cut before any text) become one message. */
@@ -657,6 +797,8 @@ class CascadeCall {
             ttsStartAt: m.ttsStartAt,
             ttsFirstAudioAt: m.ttsFirstAudioAt,
             speculativeDiscarded: m.speculativeDiscarded,
+            specDiscardedResume: m.specDiscardedResume,
+            specDiscardedText: m.specDiscardedText,
             toolCalls: m.toolCalls,
             toolMs: round2(m.toolMs),
             cancelled: reply.cancelled,
@@ -669,6 +811,7 @@ class CascadeCall {
     private async shutdown(): Promise<void> {
         this.ending = true;
         if (this.settleTimer !== null) clearTimeout(this.settleTimer);
+        this.endHold('call_ended', countWords(this.userText));
         for (const reply of [this.active, this.speculative]) {
             if (reply !== null && !reply.cancelled) {
                 reply.cancelled = true;

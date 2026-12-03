@@ -28,6 +28,7 @@ export class SpeechOutput {
     private partialLen = 0;
     private timer: ReturnType<typeof setInterval> | null = null;
     private nextAt = 0;
+    private isPaused = false;
 
     constructor(opts: SpeechOutputOptions) {
         if (!Number.isInteger(opts.frameSamples) || opts.frameSamples <= 0) throw new RangeError('frameSamples must be a positive integer');
@@ -39,6 +40,21 @@ export class SpeechOutput {
     /** Audio queued and not yet emitted, in ms. */
     get queuedMs(): number {
         return (this.queue.length + (this.partialLen > 0 ? 1 : 0)) * FRAME_MS;
+    }
+
+    /** True while paused: silence is emitted and the queue is kept. */
+    get paused(): boolean {
+        return this.isPaused;
+    }
+
+    /** Possible barge-in: stop playing at once, keep what is queued (see `resume`). */
+    pause(): void {
+        this.isPaused = true;
+    }
+
+    /** The barge-in was not confirmed: play the kept audio from where it stopped. */
+    resume(): void {
+        this.isPaused = false;
     }
 
     start(): void {
@@ -89,7 +105,7 @@ export class SpeechOutput {
         const now = this.opts.now();
         if (now - this.nextAt >= MAX_LATE_MS) this.nextAt = now;
         while (this.nextAt <= now) {
-            const frame = this.queue.shift();
+            const frame = this.isPaused ? undefined : this.queue.shift();
             this.opts.emit(frame === undefined ? this.silence : int16ToBytes(frame));
             this.nextAt += FRAME_MS;
         }

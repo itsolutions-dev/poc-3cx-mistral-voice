@@ -42,6 +42,9 @@ cascade:
     turnDetection: {}          # provider defaults: startThreshold 0.5, eagerEndThreshold 0.5,
                                # endThreshold 0.33, minSilenceMs 500, endTimeoutMs 3000
   startOn: eager_end           # start the LLM on the eager end; speech still waits for the end
+  bargeIn:                     # caller voice over the agent: pause at once, decide with the transcript
+    minWords: 2                # words that cancel an answer the caller was hearing ("sì" alone does not)
+    resumeAfterMs: 1500        # only the local VAD heard something (no transcription turn): resume after this
   endSettleMs: 150             # after turn.end, wait for transcript words that lag the turn events
   llm:
     # model: mistral-small-2603   # defaults to mistral.llmModel
@@ -73,7 +76,10 @@ bridge:
   postInterruptMuteMs: 0     # >0: drop agent audio after a barge-in until the agent speaks again
   localBargeInMuteMs: 0      # >0 (e.g. 2000): when the local VAD hears the caller over the agent, clear the
                              # 3CX buffer at once and mute the agent for up to this long, without waiting
-                             # ~1.3 s for Mistral; lifted when Mistral starts a new answer. 0 = off
+                             # ~1.3 s for Mistral; lifted when Mistral starts a new answer. 0 = off. With engine: cascade the agent is
+                             # paused instead (see cascade.bargeIn), and this value only turns it on.
+  # localBargeInDbfs: -35      # level a caller voice must reach for the local barge-in (distant voices
+                             # stay below); absent = vad.thresholdDbfs as in phase 0. Measurements unchanged.
   maxInputBacklogMs: 200     # caller audio kept until Mistral starts reading it
   interruptionWindowMs: 3000
   agentSilenceGapMs: 400

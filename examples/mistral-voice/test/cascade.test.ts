@@ -87,6 +87,22 @@ describe('SpeechOutput', () => {
         out.tick();
         expect(frames).toHaveLength(1);
     });
+
+    it('emits silence while paused and resumes with the frames it kept', () => {
+        const { out, frames, setNow } = pacer();
+        out.enqueue(sine(480 * 3, 60, 8000));
+        out.tick(); // t=0: first frame
+        out.pause();
+        setNow(40);
+        out.tick(); // t=20, t=40: silence, queue kept
+        expect(out.paused).toBe(true);
+        expect(out.queuedMs).toBe(40);
+        out.resume();
+        setNow(80);
+        out.tick(); // t=60, t=80: the two kept frames
+        expect(frames.map((f) => f.some((b) => b !== 0))).toEqual([true, false, false, true, true]);
+        expect(out.queuedMs).toBe(0);
+    });
 });
 
 describe('Mistral event mapping', () => {
@@ -260,23 +276,6 @@ class FakeSink implements PcmSink {
     }
 }
 
-/** A 3CX caller that stays silent until the stream is destroyed. */
-function silentCaller(): PcmSource {
-    let stop: () => void = () => undefined;
-    const stopped = new Promise<void>((r) => {
-        stop = r;
-    });
-    return {
-        [Symbol.asyncIterator]: () => ({
-            next: async (): Promise<IteratorResult<Uint8Array>> => {
-                await stopped;
-                return { value: undefined, done: true };
-            },
-        }),
-        destroy: () => stop(),
-    };
-}
-
 function cascadeConfig(overrides: Record<string, unknown> = {}): CascadeConfig {
     const config = parseConfig({
         pbxBase: 'https://pbx.example.com',
@@ -288,9 +287,41 @@ function cascadeConfig(overrides: Record<string, unknown> = {}): CascadeConfig {
     return config.cascade;
 }
 
+/** A 3CX caller whose audio is pushed by the test (`speak`), silent otherwise. */
+function scriptedCaller() {
+    const chunks: Uint8Array[] = [];
+    let wake: (() => void) | null = null;
+    let ended = false;
+    const source: PcmSource = {
+        [Symbol.asyncIterator]: () => ({
+            next: async (): Promise<IteratorResult<Uint8Array>> => {
+                while (chunks.length === 0 && !ended) {
+                    await new Promise<void>((r) => {
+                        wake = r;
+                    });
+                }
+                const chunk = chunks.shift();
+                return chunk === undefined ? { value: undefined, done: true } : { value: chunk, done: false };
+            },
+        }),
+        destroy: () => {
+            ended = true;
+            wake?.();
+        },
+    };
+    /** Loud caller speech, `ms` long, delivered at once. */
+    const speak = (ms: number): void => {
+        const frame = Int16Array.from({ length: TCX_FRAME_SAMPLES }, (_, i) => (i % 2 === 0 ? 8000 : -8000));
+        for (let t = 0; t < ms; t += 20) chunks.push(new Uint8Array(frame.slice().buffer));
+        wake?.();
+    };
+    return { source, speak };
+}
+
 function setup(opts: { llm: FakeLlm; cascade?: CascadeConfig; ttsAudioMs?: number; holdDone?: boolean; welcome?: string; sttFails?: boolean }) {
     const recorder = new MemoryRecorder();
     const stt = new FakeStt();
+    const caller = scriptedCaller();
     const ttsConnections: FakeTts[] = [];
     const sink = new FakeSink();
     const engine = new CascadeEngine({
@@ -314,7 +345,7 @@ function setup(opts: { llm: FakeLlm; cascade?: CascadeConfig; ttsAudioMs?: numbe
         recorder,
     });
     const audio = new TcxAudioInterface({
-        openInput: () => Promise.resolve(silentCaller()),
+        openInput: () => Promise.resolve(caller.source),
         sink,
         meter,
         clock: systemClock,
@@ -323,7 +354,7 @@ function setup(opts: { llm: FakeLlm; cascade?: CascadeConfig; ttsAudioMs?: numbe
         silenceHangoverMs: 400,
         maxOutputBufferMs: 500,
         postInterruptMuteMs: 0,
-        localBargeInMuteMs: 0,
+        localBargeInMuteMs: 2000,
         maxInputBacklogMs: 200,
         inputRatio: engine.inputRatio,
         outputRatio: engine.outputRatio,
@@ -331,7 +362,7 @@ function setup(opts: { llm: FakeLlm; cascade?: CascadeConfig; ttsAudioMs?: numbe
     const hangup = new AbortController();
     const call: EngineCall = { callId: 'c1', audio, meter, recorder, clock: systemClock, log: createLogger({ name: 'test', level: 'silent' }), callerGone: hangup.signal };
     const done = engine.run(call);
-    return { recorder, stt, ttsConnections, sink, done, hangup, tts: () => ttsConnections.at(-1) as FakeTts };
+    return { recorder, stt, ttsConnections, sink, done, hangup, speak: caller.speak, tts: () => ttsConnections.at(-1) as FakeTts };
 }
 
 async function waitFor(cond: () => boolean, timeoutMs = 2000): Promise<void> {
@@ -403,13 +434,17 @@ describe('CascadeEngine', () => {
         await t.done;
     });
 
-    it('restarts the answer when words arrive after the eager end', async () => {
+    it('restarts the speculative answer as soon as words arrive after the eager end', async () => {
         const llm = new FakeLlm([[{ kind: 'text', text: 'Prima.' }], [{ kind: 'text', text: 'Giusta.' }]]);
         const t = setup({ llm });
-        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Orari' }, { kind: 'eager_end' }, { kind: 'text', text: ' di Cremona?' }, { kind: 'turn_end', reason: 'threshold' });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Orari' }, { kind: 'eager_end' }, { kind: 'text', text: ' di Cremona?' });
+        await waitFor(() => llm.requests.length === 2); // before turn.end
+        say(t.stt, { kind: 'turn_end', reason: 'threshold' });
         await waitFor(() => t.tts().generations.length === 1);
         expect(t.tts().generations[0]).toBe('Giusta.');
         expect(llm.requests[1]?.at(-1)).toEqual({ role: 'user', content: 'Orari di Cremona?' });
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 1);
+        expect(t.recorder.ofType('cascade_turn')[0]).toMatchObject({ turn: 1, startedOn: 'eager_end', speculativeDiscarded: 1, specDiscardedText: 1, specDiscardedResume: 0 });
         t.hangup.abort();
         await t.done;
     });
@@ -421,13 +456,16 @@ describe('CascadeEngine', () => {
         await waitFor(() => t.sink.bytes > 0);
         const first = t.tts();
         say(t.stt, { kind: 'turn_start' });
+        await waitFor(() => t.sink.clears >= 1); // paused at once...
+        expect(t.ttsConnections).toHaveLength(1); // ...but not cancelled before the words confirm it
+        say(t.stt, { kind: 'text', text: 'Solo gli orari.' });
         await waitFor(() => t.ttsConnections.length === 2);
         expect(first.closed).toBe(true);
-        expect(t.sink.clears).toBeGreaterThanOrEqual(1);
         await waitFor(() => t.recorder.ofType('cascade_turn').length === 1);
         expect(t.recorder.ofType('cascade_turn')[0]).toMatchObject({ cancelled: true });
+        expect(t.recorder.ofType('cascade_barge_in')[0]).toMatchObject({ source: 'stt', audible: true, outcome: 'cancelled', words: 3 });
         // The next turn is answered on the new connection.
-        say(t.stt, { kind: 'text', text: 'Solo gli orari.' }, { kind: 'turn_end', reason: 'threshold' });
+        say(t.stt, { kind: 'turn_end', reason: 'threshold' });
         await waitFor(() => t.tts().generations.length === 1);
         expect(t.tts()).not.toBe(first);
         t.hangup.abort();
@@ -446,6 +484,89 @@ describe('CascadeEngine', () => {
         await new Promise((r) => setTimeout(r, 100));
         // Nothing more played; at most one frame carries the 3 ms tail of the resampling filter.
         expect(t.sink.loudWrites).toBeLessThanOrEqual(loud + 1);
+        t.hangup.abort();
+        await t.done;
+    });
+
+    it('keeps the speculative answer when only punctuation arrives after the eager end', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Dalle 9.' }]]);
+        const t = setup({ llm });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Quali orari' }, { kind: 'eager_end' });
+        await waitFor(() => llm.requests.length === 1);
+        say(t.stt, { kind: 'text', text: '?' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 1);
+        expect(llm.requests).toHaveLength(1);
+        expect(t.recorder.ofType('cascade_turn')[0]).toMatchObject({ startedOn: 'eager_end', speculativeDiscarded: 0 });
+        t.hangup.abort();
+        await t.done;
+    });
+
+    it('pauses for a voice without words over the agent and resumes where it stopped', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Una risposta molto lunga.' }]]);
+        const t = setup({ llm, ttsAudioMs: 3000 });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Mi spieghi tutto?' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.sink.loudWrites > 5 && t.recorder.ofType('cascade_turn').length === 1);
+        say(t.stt, { kind: 'turn_start' });
+        await waitFor(() => t.sink.clears >= 1);
+        const loud = t.sink.loudWrites;
+        await new Promise((r) => setTimeout(r, 100));
+        expect(t.sink.loudWrites).toBeLessThanOrEqual(loud + 1); // paused
+        say(t.stt, { kind: 'text', text: 'Sì.' }, { kind: 'turn_end', reason: 'threshold' }); // one word: not an interruption
+        await waitFor(() => t.sink.loudWrites > loud + 3); // resumed
+        expect(llm.requests).toHaveLength(1); // the "sì" is not answered
+        expect(t.ttsConnections).toHaveLength(1);
+        expect(t.recorder.ofType('cascade_barge_in')[0]).toMatchObject({ source: 'stt', outcome: 'resumed', words: 1 });
+        t.hangup.abort();
+        await t.done;
+    });
+
+    it('answers a one-word turn said over the last second of the reply', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Vuole altro?' }], [{ kind: 'text', text: 'Allora a presto.' }]]);
+        const t = setup({ llm, ttsAudioMs: 600 });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Orari?' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.sink.loudWrites > 5 && t.recorder.ofType('cascade_turn').length === 1);
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'No.' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => llm.requests.length === 2);
+        expect(llm.requests[1]?.at(-1)).toEqual({ role: 'user', content: 'No.' });
+        t.hangup.abort();
+        await t.done;
+    });
+
+    it('resumes after resumeAfterMs when only the local VAD heard a voice', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Una risposta molto lunga.' }]]);
+        const t = setup({ llm, ttsAudioMs: 3000, cascade: cascadeConfig({ bargeIn: { resumeAfterMs: 150 } }) });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Mi spieghi tutto?' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.sink.loudWrites > 5);
+        t.speak(200);
+        await waitFor(() => t.sink.clears >= 1);
+        const loud = t.sink.loudWrites;
+        await waitFor(() => t.recorder.ofType('cascade_barge_in').length === 1);
+        expect(t.recorder.ofType('cascade_barge_in')[0]).toMatchObject({ source: 'local', audible: true, outcome: 'resumed', words: 0 });
+        await waitFor(() => t.sink.loudWrites > loud + 3);
+        t.hangup.abort();
+        await t.done;
+    });
+
+    it('does not lose an answer not heard yet when a turn with no words starts', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Apriamo ' }, { kind: 'text', text: 'alle 9.' }]], 40);
+        const t = setup({ llm });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Orari?' }, { kind: 'turn_end', reason: 'threshold' });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'turn_end', reason: 'threshold' }); // noise, no words
+        await waitFor(() => t.tts().generations.length === 1);
+        expect(t.tts().generations[0]).toBe('Apriamo alle 9.');
+        expect(llm.requests).toHaveLength(1);
+        t.hangup.abort();
+        await t.done;
+    });
+
+    it('takes one word as a new turn when the caller has not heard the answer yet', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Apriamo ' }, { kind: 'text', text: 'alle 9.' }], [{ kind: 'text', text: 'Il sabato no.' }]], 40);
+        const t = setup({ llm });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Orari' }, { kind: 'turn_end', reason: 'threshold' });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: ' sabato?' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.tts().generations.length === 1);
+        expect(t.tts().generations[0]).toBe('Il sabato no.');
+        expect(JSON.stringify(llm.requests[1])).toContain('sabato?');
         t.hangup.abort();
         await t.done;
     });
@@ -485,7 +606,8 @@ describe('config', () => {
             mistral: { instructions: 'x', tts: { voiceId: 'v' } },
         });
         expect(config.engine).toBe('managed');
-        expect(config.cascade).toMatchObject({ startOn: 'eager_end', stt: { sampleRate: 16000 }, tts: { sampleRate: 24000 } });
+        expect(config.cascade).toMatchObject({ startOn: 'eager_end', stt: { sampleRate: 16000 }, tts: { sampleRate: 24000 }, bargeIn: { minWords: 2, resumeAfterMs: 1500 } });
+        expect(config.bridge.localBargeInDbfs).toBeUndefined();
         expect(TCX_FRAME_SAMPLES * (config.cascade.stt.sampleRate / 8000)).toBe(320);
     });
 });
