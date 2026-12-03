@@ -520,6 +520,78 @@ describe('CascadeEngine', () => {
         await t.done;
     });
 
+    it('takes words that arrive just after an empty turn end as the interruption (short sentences)', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Una risposta molto lunga.' }], [{ kind: 'text', text: 'Glielo ripeto.' }]]);
+        const t = setup({ llm, ttsAudioMs: 3000, holdDone: true });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Mi spieghi tutto?' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.sink.loudWrites > 5);
+        // Voxtral ends the turn before the words of a short sentence arrive.
+        say(t.stt, { kind: 'turn_start' }, { kind: 'turn_end', reason: 'threshold' });
+        await new Promise((r) => setTimeout(r, 50));
+        say(t.stt, { kind: 'text', text: 'Non ho ' }, { kind: 'text', text: 'capito.' });
+        await waitFor(() => llm.requests.length === 2); // answered without another turn.end
+        expect(llm.requests[1]?.at(-1)).toEqual({ role: 'user', content: 'Non ho capito.' });
+        expect(t.recorder.ofType('cascade_barge_in')[0]).toMatchObject({ source: 'stt', outcome: 'cancelled', words: 2 });
+        await waitFor(() => t.tts().generations.includes('Glielo ripeto.'));
+        t.hangup.abort();
+        await t.done;
+    });
+
+    it('resumes when a turn ends with no words at all', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Una risposta molto lunga.' }]]);
+        const t = setup({ llm, ttsAudioMs: 3000 });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Mi spieghi tutto?' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.sink.loudWrites > 5 && t.recorder.ofType('cascade_turn').length === 1);
+        say(t.stt, { kind: 'turn_start' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.recorder.ofType('cascade_barge_in').length === 1);
+        const event = t.recorder.ofType('cascade_barge_in')[0];
+        expect(event).toMatchObject({ outcome: 'resumed', words: 0 });
+        expect(event?.decidedMs).toBeGreaterThanOrEqual(500); // waited for late words first
+        expect(llm.requests).toHaveLength(1);
+        t.hangup.abort();
+        await t.done;
+    });
+
+    it('drops one late word after an empty turn end and resumes', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Una risposta molto lunga.' }], [{ kind: 'text', text: 'Il sabato no.' }]]);
+        const t = setup({ llm, ttsAudioMs: 3000 });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Mi spieghi tutto?' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.sink.loudWrites > 5 && t.recorder.ofType('cascade_turn').length === 1);
+        say(t.stt, { kind: 'turn_start' }, { kind: 'turn_end', reason: 'threshold' }, { kind: 'text', text: 'Sì.' });
+        await waitFor(() => t.recorder.ofType('cascade_barge_in').length === 1);
+        expect(t.recorder.ofType('cascade_barge_in')[0]).toMatchObject({ outcome: 'resumed', words: 1 });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'E il sabato?' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => llm.requests.length === 2);
+        expect(llm.requests[1]?.at(-1)).toEqual({ role: 'user', content: 'E il sabato?' });
+        t.hangup.abort();
+        await t.done;
+    });
+
+    it('does not keep the agent paused while a turn stays open without words', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Una risposta molto lunga.' }]]);
+        const t = setup({ llm, ttsAudioMs: 5000, cascade: cascadeConfig({ bargeIn: { resumeAfterMs: 100 } }) });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Mi spieghi tutto?' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.sink.loudWrites > 5);
+        say(t.stt, { kind: 'turn_start' }); // background chatter: the turn never ends, no words
+        await waitFor(() => t.recorder.ofType('cascade_barge_in').length === 1, 4000);
+        const event = t.recorder.ofType('cascade_barge_in')[0];
+        expect(event).toMatchObject({ outcome: 'resumed', words: 0, sttTurn: true });
+        expect(event?.decidedMs).toBeLessThan(2600);
+        t.hangup.abort();
+        await t.done;
+    });
+
+    it('records the transcription events without text when traceStt is on', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Dalle 9.' }]]);
+        const t = setup({ llm, cascade: cascadeConfig({ traceStt: true }) });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Orari?' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.recorder.ofType('stt_trace').length === 3);
+        expect(t.recorder.ofType('stt_trace').map((e) => [e.kind, e.chars])).toEqual([['turn_start', 0], ['text', 6], ['turn_end', 0]]);
+        expect(JSON.stringify(t.recorder.events)).not.toContain('Orari');
+        t.hangup.abort();
+        await t.done;
+    });
+
     it('answers a one-word turn said over the last second of the reply', async () => {
         const llm = new FakeLlm([[{ kind: 'text', text: 'Vuole altro?' }], [{ kind: 'text', text: 'Allora a presto.' }]]);
         const t = setup({ llm, ttsAudioMs: 600 });

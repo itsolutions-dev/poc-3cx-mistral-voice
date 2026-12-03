@@ -182,6 +182,17 @@ export interface CascadeBargeInEvent {
     decidedMs: number;
 }
 
+/** Cascade engine with `cascade.traceStt` only: one transcription event, without its text. */
+export interface SttTraceEvent {
+    type: 'stt_trace';
+    ts: number;
+    callId: string;
+    /** turn_start, eager_end, text, turn_end, done... */
+    kind: string;
+    /** Characters of a text delta; 0 for the other events. */
+    chars: number;
+}
+
 /** Cascade engine only: consumption of one call, the input of the cost per minute. */
 export interface CallUsageEvent {
     type: 'call_usage';
@@ -272,6 +283,7 @@ export type MetricEvent =
     | InterruptionEvent
     | CascadeTurnEvent
     | CascadeBargeInEvent
+    | SttTraceEvent
     | CallUsageEvent
     | AvailabilityProbeEvent
     | PreflightCheckEvent

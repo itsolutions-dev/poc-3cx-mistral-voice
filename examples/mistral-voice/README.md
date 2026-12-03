@@ -67,6 +67,10 @@ Caller ── 3CX ── bridge ─┬─ realtime transcription (WebSocket, 16 
   replaced (the protocol has no cancel). With fewer words (a voice in the background, noise, "sì"), or
   no transcription turn within `resumeAfterMs`, the reply resumes where it stopped. A short answer over
   the last second of a reply is a new turn; a reply the caller has not heard yet is replaced by any word.
+  Voxtral can end a short turn before its words arrive ("non ho capito" over the agent, call of
+  2026-12-03): after a turn end with no words the reply stays paused 600 ms more, and words that arrive
+  then make the turn without another `turn.end`. A paused reply resumes after 2 s if the open turn has
+  no words, and after 3 s in any case.
   `bridge.localBargeInDbfs` (e.g. -35) sets the level a voice must reach for the local barge-in, so a
   distant voice does not pause the agent; `call_ended.inLevelHistDbfs` shows the caller levels to set it.
 - Speculative answers are compared with the final transcript on their words only (Voxtral often sends
@@ -83,6 +87,7 @@ Extra events in the agent's JSONL (not yet in `yarn report`):
 | `cascade_turn` | per reply: eager end, turn end, LLM first text, TTS first audio, speculative answers discarded, tool time |
 | `call_usage` | per call: audio transcribed (from the bytes sent, plus Mistral's whole-second usage), LLM tokens, TTS characters, estimated cost if `pricing` is set |
 | `cascade_barge_in` | per paused reply: source (local VAD or transcription), words heard, cancelled or resumed, time to decide |
+| `stt_trace` | only with `cascade.traceStt: true`: each transcription event, kind and length (never the text) |
 | `preflight_check` | `yarn preflight` only: one endpoint check (server, model, timings, formats) |
 | `session_ready` | `initMs` = transcription socket, `connectMs` = speech socket, `engine: cascade` |
 

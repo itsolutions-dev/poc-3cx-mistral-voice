@@ -45,6 +45,7 @@ cascade:
   bargeIn:                     # caller voice over the agent: pause at once, decide with the transcript
     minWords: 2                # words that cancel an answer the caller was hearing ("sì" alone does not)
     resumeAfterMs: 1500        # only the local VAD heard something (no transcription turn): resume after this
+  # traceStt: true            # stt_trace events: kind and length of each transcription event, no text
   endSettleMs: 150             # after turn.end, wait for transcript words that lag the turn events
   llm:
     # model: mistral-small-2603   # defaults to mistral.llmModel

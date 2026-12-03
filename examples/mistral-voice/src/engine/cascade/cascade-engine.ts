@@ -31,7 +31,18 @@ const MAX_LLM_ROUNDS = 3;
 /** Wait for the transcription usage (`done`) at hang-up. */
 const STT_DONE_TIMEOUT_MS = 1000;
 /** A paused reply resumes after this long even if the caller's turn never ends. */
-const HOLD_MAX_MS = 5000;
+const HOLD_MAX_MS = 3000;
+/** ...and after this long if the open turn has no words yet (speech gives text within about 1.3 s). */
+const HOLD_NO_WORDS_MS = 2000;
+/**
+ * Voxtral can end a short turn before its words arrive (phone call 2026-12-03: "non ho capito"
+ * over the agent ended with no text): after an empty turn end, wait this long for them.
+ */
+const LATE_TEXT_MS = 600;
+/** Words after an empty turn end make a turn of their own once they stop for this long. */
+const LATE_TURN_SETTLE_MS = 400;
+/** How often a paused reply checks whether it can resume. */
+const HOLD_CHECK_MS = 100;
 /**
  * A reply with this little audio left is ending: a short answer over its tail ("Sì.") is a
  * new turn, not a backchannel (the agent often ends with a question).
@@ -112,6 +123,8 @@ interface Hold {
     audible: boolean;
     /** The transcription opened a turn: its end decides. */
     sttTurn: boolean;
+    /** The turn ended without words: waiting `LATE_TEXT_MS` for words that lag the turn end. */
+    lateTurnEndAt: number | null;
     timer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -136,6 +149,8 @@ class CascadeCall {
     private eagerEndAt: number | null = null;
     private readonly discarded = { resume: 0, text: 0, other: 0 };
     private hold: Hold | null = null;
+    /** A turn whose words came after its (empty) end: confirmed when they stop. */
+    private lateTurnEndAt: number | null = null;
     private settleTimer: ReturnType<typeof setTimeout> | null = null;
     /** The reply being generated or spoken (at most one). */
     private active: Reply | null = null;
@@ -254,6 +269,7 @@ class CascadeCall {
     private async listen(stt: SttStream): Promise<void> {
         for await (const event of stt.events()) {
             if (this.ending && event.kind !== 'done') continue;
+            if (this.cfg.traceStt) this.traceStt(event.kind, event.kind === 'text' ? event.text.length : 0);
             switch (event.kind) {
                 case 'text':
                     this.userText += event.text;
@@ -288,6 +304,7 @@ class CascadeCall {
     }
 
     private onTurnStart(): void {
+        this.lateTurnEndAt = null;
         // The caller talks again before the settle timer: the turn is not over.
         if (this.settleTimer !== null) {
             clearTimeout(this.settleTimer);
@@ -311,7 +328,22 @@ class CascadeCall {
 
     private onText(): void {
         const hold = this.hold;
-        if (hold !== null && countWords(this.userText) >= this.wordsToConfirm(hold)) this.confirmBargeIn();
+        if (hold !== null && countWords(this.userText) >= this.wordsToConfirm(hold)) {
+            const late = hold.lateTurnEndAt;
+            this.confirmBargeIn();
+            // The turn already ended: no other turn.end may come for these words.
+            if (late !== null) this.lateTurnEndAt = late;
+        }
+        if (this.lateTurnEndAt !== null && this.hold === null) {
+            const turnEndAt = this.lateTurnEndAt;
+            if (this.settleTimer !== null) clearTimeout(this.settleTimer);
+            this.settleTimer = setTimeout(() => {
+                this.settleTimer = null;
+                this.lateTurnEndAt = null;
+                this.confirmTurn(turnEndAt);
+            }, LATE_TURN_SETTLE_MS);
+            return;
+        }
         // Words after the eager end: answer the longer text now rather than at turn.end.
         const spec = this.speculative;
         if (spec !== null && !spec.cancelled && this.hold === null && !sameWords(spec.userText ?? '', this.userText)) {
@@ -332,6 +364,7 @@ class CascadeCall {
 
     private onTurnEnd(): void {
         const turnEndAt = this.call.clock.now();
+        this.lateTurnEndAt = null;
         if (this.settleTimer !== null) clearTimeout(this.settleTimer);
         const settle = (): void => {
             this.settleTimer = null;
@@ -352,9 +385,15 @@ class CascadeCall {
             const r = hold.reply;
             const ending = words > 0 && r.llmDone && r.ttsDone && this.output.queuedMs <= REPLY_TAIL_MS;
             if (words < this.wordsToConfirm(hold) && !ending) {
-                // Background voice, noise or a backchannel ("sì") over the agent: not a turn.
                 this.discardSpeculative('other');
                 this.resetDiscarded();
+                if (words === 0 && hold.lateTurnEndAt === null) {
+                    // No words yet: they may lag the turn end. Stay paused a little longer.
+                    hold.lateTurnEndAt = turnEndAt;
+                    this.scheduleHoldCheck(hold, LATE_TEXT_MS);
+                    return;
+                }
+                // Background voice, noise or a backchannel ("sì") over the agent: not a turn.
                 this.endHold('resumed', words);
                 return;
             }
@@ -715,22 +754,43 @@ class CascadeCall {
         this.output.pause();
         // The local barge-in has already cleared 3CX; a turn from the transcription has not.
         if (audible && source === 'stt') this.call.audio.clearOutput();
-        const hold: Hold = { reply, at, source, audible, sttTurn: source === 'stt', timer: null };
-        hold.timer = setTimeout(() => this.onHoldTimer(hold), this.cfg.bargeIn.resumeAfterMs);
+        const hold: Hold = { reply, at, source, audible, sttTurn: source === 'stt', lateTurnEndAt: null, timer: null };
         this.hold = hold;
+        this.scheduleHoldCheck(hold, this.cfg.bargeIn.resumeAfterMs);
         this.call.log.debug({ reply: reply.id, source, audible }, 'reply paused');
     }
 
+    private scheduleHoldCheck(hold: Hold, ms: number): void {
+        if (hold.timer !== null) clearTimeout(hold.timer);
+        hold.timer = setTimeout(() => this.onHoldTimer(hold), ms);
+    }
+
+    /**
+     * Resumes a paused reply when nothing confirms the barge-in: no transcription turn
+     * (only the local VAD heard something), no late words after an empty turn end, an open
+     * turn still without words, or a turn that does not end.
+     */
     private onHoldTimer(hold: Hold): void {
         if (this.hold !== hold) return;
         hold.timer = null;
-        const left = HOLD_MAX_MS - (this.call.clock.now() - hold.at);
-        // Only the local VAD heard something, or the turn never ended: resume.
-        if (!hold.sttTurn || left <= 0) {
-            this.endHold('resumed', countWords(this.userText));
+        const elapsed = this.call.clock.now() - hold.at;
+        const words = countWords(this.userText);
+        const resume = !hold.sttTurn
+            || hold.lateTurnEndAt !== null
+            || (words === 0 && elapsed >= HOLD_NO_WORDS_MS)
+            || elapsed >= HOLD_MAX_MS;
+        if (!resume) {
+            this.scheduleHoldCheck(hold, HOLD_CHECK_MS);
             return;
         }
-        hold.timer = setTimeout(() => this.onHoldTimer(hold), left);
+        // Late words too few to interrupt belong to the ended turn, not to the next one.
+        if (hold.lateTurnEndAt !== null) this.userText = '';
+        this.endHold('resumed', words);
+    }
+
+    /** Transcription events without their text: kind and length only. */
+    private traceStt(kind: string, chars: number): void {
+        this.call.recorder.record({ type: 'stt_trace', ts: this.call.clock.now(), callId: this.call.callId, kind, chars });
     }
 
     /** Enough words over the paused reply: it was a real interruption. */

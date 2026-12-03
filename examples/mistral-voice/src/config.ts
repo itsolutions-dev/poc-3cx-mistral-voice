@@ -70,6 +70,11 @@ const cascadeSchema = z.object({
         /** With no turn from the transcription (only the local VAD heard something), resume after this long. */
         resumeAfterMs: z.number().int().min(0).default(1500),
     }).prefault({}),
+    /**
+     * Records each transcription event as `stt_trace` (kind and length, never the text),
+     * to study turn taking on real calls.
+     */
+    traceStt: z.boolean().default(false),
     /** A function with a fixed delay, to measure a turn that calls a tool. */
     fakeTool: z.object({
         enabled: z.boolean().default(false),
