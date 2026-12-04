@@ -133,6 +133,14 @@ Telefonate del 4 dicembre dall'interno 3CX 512, con la scaletta dell'Appendice A
 | 1143 ↔ `agent-1144` | cascata | 4 chiamate del bot attive all'avvio | 6 | 2620 / 2760 | 2064 / 2107 | 556 (453–655) |
 | 1149 ↔ `agent-1150` | cascata | 4 chiamate del bot per tutta la telefonata | 7 | 3060 / 5480 | 2167 / 2649 | 974 (773–2831) |
 
+Dopo la modifica di `phoneStyle` (§ 6), la stessa telefonata a riposo con la cascata:
+
+| Telefonata | Motore | Carico | Risposte abbinate | Registrazione 3CX p50 / p95 | Lato agente p50 / p95 | Differenza p50 (min–max) |
+| --- | --- | --- | --- | --- | --- | --- |
+| **D**: 1168 ↔ `agent-1169` | cascata, nuovo `phoneStyle` | nessuno | 10 | 2160 / 3080 | 1831 / 2752 | 331 (271–709; un caso a −927, abbinamento dubbio) |
+
+Rispetto alla B le risposte sono più corte del 13% in caratteri (1885 contro 2171, da `cascade_turn.agentChars`) [M]. La latenza è più bassa di circa 0,7 s di mediana, ma è una sola telefonata per parte, e la latenza al primo audio non dipende dalla lunghezza della risposta: la differenza va attribuita alla variabilità fra telefonate, non alla modifica [D].
+
 Tutti i valori in ms [M].
 - **Registrazione 3CX:** fine della domanda → inizio della risposta, misurata da `yarn analyze-recording --channels caller,agent`.
 - **Lato agente:** `turn_latency` sullo stesso turno.
