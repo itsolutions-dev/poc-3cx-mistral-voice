@@ -361,6 +361,8 @@ export interface LlmCheckOptions {
     tools: ToolSpec[];
     reps: number;
     clock: Clock;
+    /** Per request; absent = no limit (preflight). */
+    timeoutMs?: number;
 }
 
 /** Streams the same request `reps` times through the engine's own adapter. */
@@ -378,7 +380,8 @@ export async function checkLlm(o: LlmCheckOptions): Promise<CheckResult> {
         for (let rep = 0; rep < o.reps; rep++) {
             const t0 = o.clock.now();
             let first: number | null = null;
-            for await (const d of llm.stream(o.messages, o.tools, new AbortController().signal)) {
+            const signal = o.timeoutMs === undefined ? new AbortController().signal : AbortSignal.timeout(o.timeoutMs);
+            for await (const d of llm.stream(o.messages, o.tools, signal)) {
                 if (d.kind === 'text') {
                     first ??= o.clock.now();
                 } else if (d.kind === 'usage') {

@@ -293,6 +293,30 @@ export interface AvailabilityProbeEvent {
 }
 
 /**
+ * `yarn probe` with the cascade engine (since 2026-12-04): one step of a probe
+ * round. Measurements only: the transcript is never recorded, only its length.
+ */
+export interface CascadeProbeEvent {
+    type: 'cascade_probe';
+    ts: number;
+    server: string;
+    round: number;
+    step: 'stt' | 'llm' | 'tts';
+    model: string;
+    ok: boolean;
+    /** stt: end of the prompt's speech -> turn.end; llm: request -> first token; tts: text sent -> first audio. */
+    ms: number | null;
+    /** stt, tts: WebSocket open. */
+    connectMs?: number | null;
+    /** stt only: characters transcribed (never the text). */
+    textChars?: number;
+    /** http_503, http_429, server_closed, timeout, network, no_text, no_turn_end, error. */
+    errorCode?: string;
+    errorStage?: string;
+    errorMessage?: string;
+}
+
+/**
  * `yarn preflight`: one check of a cascade endpoint without the PBX. `details`
  * holds measurements only (ms, counts, rates, flags), never transcript text.
  */
@@ -352,6 +376,7 @@ export type MetricEvent =
     | SttTraceEvent
     | CallUsageEvent
     | AvailabilityProbeEvent
+    | CascadeProbeEvent
     | PreflightCheckEvent
     | BenchResultEvent
     | HostInfoEvent;

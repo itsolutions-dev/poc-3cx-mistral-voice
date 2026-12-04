@@ -1,5 +1,6 @@
 import type {
     AvailabilityProbeEvent,
+    CascadeProbeEvent,
     BenchResultEvent,
     HostInfoEvent,
     CallEndedEvent,
@@ -78,6 +79,26 @@ export interface AvailabilitySummary {
     callConnectMs: Distribution;
 }
 
+export interface CascadeStepSummary {
+    step: CascadeProbeEvent['step'];
+    probes: number;
+    ok: number;
+    /** Successful probes only: stt end of speech -> turn.end, llm first token, tts first audio. */
+    ms: Distribution;
+    connectMs: Distribution;
+    errorsByCode: Map<string, number>;
+}
+
+export interface CascadeProbeSummary {
+    rounds: number;
+    /** Rounds in which all three steps succeeded. */
+    roundsAllOk: number;
+    firstAt: number | null;
+    lastAt: number | null;
+    steps: CascadeStepSummary[];
+    errors: { ts: number; step: string; code: string; message: string }[];
+}
+
 export interface InterruptionRun {
     run: RunWindow;
     bot: InterruptionSummary;
@@ -93,6 +114,7 @@ export interface Report {
     interruptions: InterruptionSummary[];
     interruptionRuns: InterruptionRun[];
     availability: AvailabilitySummary;
+    cascadeProbe: CascadeProbeSummary;
     bench: BenchRow[];
     hosts: HostInfoEvent[];
 }
@@ -198,6 +220,39 @@ function availability(probes: readonly AvailabilityProbeEvent[], ready: readonly
     };
 }
 
+/** Cascade probe: success per service, timings, every error with its time. */
+export function cascadeProbeSummary(events: readonly CascadeProbeEvent[]): CascadeProbeSummary {
+    const sorted = [...events].sort((a, b) => a.ts - b.ts);
+    // A round starts with its transcription step (round numbers restart in each probe process).
+    const rounds: CascadeProbeEvent[][] = [];
+    for (const e of sorted) {
+        const last = rounds.at(-1);
+        if (e.step === 'stt' || last === undefined) rounds.push([e]);
+        else last.push(e);
+    }
+    const num = (vals: (number | null | undefined)[]): number[] => vals.flatMap((v) => (v === null || v === undefined ? [] : [v]));
+    const steps = (['stt', 'llm', 'tts'] as const).map((step): CascadeStepSummary => {
+        const own = sorted.filter((e) => e.step === step);
+        const ok = own.filter((e) => e.ok);
+        return {
+            step,
+            probes: own.length,
+            ok: ok.length,
+            ms: distribution(num(ok.map((e) => e.ms))),
+            connectMs: distribution(num(ok.map((e) => e.connectMs))),
+            errorsByCode: countBy(own.filter((e) => !e.ok), (e) => e.errorCode ?? 'unknown'),
+        };
+    });
+    return {
+        rounds: rounds.length,
+        roundsAllOk: rounds.filter((r) => r.length === 3 && r.every((e) => e.ok)).length,
+        firstAt: sorted[0]?.ts ?? null,
+        lastAt: sorted.at(-1)?.ts ?? null,
+        steps,
+        errors: sorted.filter((e) => !e.ok).map((e) => ({ ts: e.ts, step: e.step, code: e.errorCode ?? 'unknown', message: e.errorMessage ?? '' })),
+    };
+}
+
 /**
  * Bench results carry no host: each bench file starts with its own host_info and the files are
  * concatenated in order, so a result belongs to the last bench host_info before it.
@@ -238,6 +293,7 @@ export function aggregate(events: readonly MetricEvent[]): Report {
         interruptions: [interruptionSummary('bot', interruptions), interruptionSummary('agent', interruptions)],
         interruptionRuns: windows.filter((w) => w.scenario === 'interruption').map((w) => interruptionRun(w, interruptions, events)),
         availability: availability(ofType(events, 'availability_probe'), ofType(events, 'session_ready'), ofType(events, 'call_error')),
+        cascadeProbe: cascadeProbeSummary(ofType(events, 'cascade_probe')),
         bench: benchRows(events),
         hosts: uniqueHosts(ofType(events, 'host_info')),
     };

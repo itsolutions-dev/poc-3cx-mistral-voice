@@ -1,4 +1,4 @@
-import type { AvailabilitySummary, ConcurrencyRun, Distribution, InterruptionRun, InterruptionSummary, Report } from './aggregate.ts';
+import type { AvailabilitySummary, CascadeProbeSummary, ConcurrencyRun, Distribution, InterruptionRun, InterruptionSummary, Report } from './aggregate.ts';
 
 const DASH = '—';
 
@@ -62,6 +62,21 @@ function availabilitySection(a: AvailabilitySummary): string {
     return `| Voce | Valore |\n|---|---|\n| Periodo delle sonde | ${iso(a.firstAt)} → ${iso(a.lastAt)} |\n| Sonde riuscite | ${rate} |\n| Fallimenti per fase | ${counts(a.failuresByStage)} |\n| Fallimenti per codice | ${counts(a.failuresByCode)} |\n| Creazione sessione (REST) | ${dist(a.initMs)} |\n| Join WebRTC | ${dist(a.connectMs)} |\n| Dal join al primo audio dell'agente | ${dist(a.agentReadyMs)} |\n| Host media assegnati | ${counts(a.serverHosts)} |\n| Sessioni avviate durante i test di carico | ${callRate} |\n| ...creazione sessione | ${dist(a.callInitMs)} |\n| ...join WebRTC | ${dist(a.callConnectMs)} |\n`;
 }
 
+const STEP_LABEL: Record<string, string> = { stt: 'Trascrizione realtime (fine parlato → turn.end)', llm: 'Chat in streaming (prima parola)', tts: 'Sintesi realtime (primo audio)' };
+
+function pct(ok: number, n: number): string {
+    return n === 0 ? DASH : `${((ok / n) * 100).toFixed(2)}% (${ok}/${n})`;
+}
+
+export function cascadeProbeSection(c: CascadeProbeSummary): string {
+    if (c.rounds === 0) return '_Nessuna sonda della cascata registrata._ Eseguire `yarn probe --engine cascade --interval 300 --duration 86400`.\n';
+    const rows = c.steps.map((s) => `| ${STEP_LABEL[s.step] ?? s.step} | ${pct(s.ok, s.probes)} | ${dist(s.ms)} | ${s.step === 'llm' ? DASH : dist(s.connectMs)} | ${counts(s.errorsByCode)} |`).join('\n');
+    const errors = c.errors.length === 0
+        ? 'Nessun errore.\n'
+        : `| Ora (UTC) | Servizio | Codice | Messaggio |\n|---|---|---|---|\n${c.errors.map((e) => `| ${iso(e.ts)} | ${e.step} | ${e.code} | ${e.message.replace(/\|/g, '/').slice(0, 120)} |`).join('\n')}\n`;
+    return `Periodo: ${iso(c.firstAt)} → ${iso(c.lastAt)}. Giri completi riusciti (tutti e tre i servizi): ${pct(c.roundsAllOk, c.rounds)}.\n\n| Servizio | Riuscite | Tempo (solo riuscite) | Apertura WebSocket | Errori per codice |\n|---|---|---|---|---|\n${rows}\n\nErrori:\n\n${errors}`;
+}
+
 function hostsSection(report: Report): string {
     if (report.hosts.length === 0) return '_Nessuna informazione sugli host._\n';
     const rows = report.hosts.map((h) => `| ${h.process} | ${h.cpuModel} | ${h.cpus} | ${h.totalMemMb} MB | ${h.platform} | ${h.node} |`).join('\n');
@@ -111,6 +126,9 @@ ${interruptionSection(report.interruptions, report.interruptionRuns)}
 ## 4. Disponibilità delle sessioni vocali sul server configurato
 
 ${availabilitySection(report.availability)}
+### 4b. Disponibilità del motore a cascata (\`yarn probe --engine cascade\`)
+
+${cascadeProbeSection(report.cascadeProbe)}
 ## Benchmark offline del percorso audio del ponte
 
 ${benchSection(report)}
