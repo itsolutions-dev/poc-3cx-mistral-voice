@@ -207,7 +207,10 @@ export interface CascadeTurnEvent {
     turnEndAt: number | null;
     llmStartAt: number;
     llmFirstTextAt: number | null;
-    /** First text handed to the speech stream (never before the turn is confirmed). */
+    /**
+     * First text handed to the speech stream: never before the turn is confirmed, except
+     * with `cascade.speculativeTts` (then `ttsFirstAudioAt` may precede the confirmation too).
+     */
     ttsStartAt: number | null;
     ttsFirstAudioAt: number | null;
     /** Speculative answers discarded because the caller went on (`turn.resume`) or said more. */
@@ -222,6 +225,26 @@ export interface CascadeTurnEvent {
     cancelled: boolean;
     userChars: number;
     agentChars: number;
+    /** Characters of the reply up to the end of its first sentence (since 2026-12-04 evening). */
+    firstSentenceChars?: number;
+    /**
+     * Speculative synthesis (`cascade.speculativeTts`, since 2026-12-04 evening; present
+     * only when the option is on): the reply was synthesized before the turn was confirmed.
+     */
+    speculativeTts?: boolean;
+    /** The speculative audio had arrived when the turn was confirmed. */
+    audioReadyBeforeConfirm?: boolean;
+    /** Held speculative audio handed to the output (null: not speculative or no audio). */
+    audioReleasedAt?: number | null;
+    /**
+     * Estimated gain on the first audio: min(confirmation - synthesis start, synthesis
+     * time to first audio). 0 when the synthesis did not start before the confirmation.
+     */
+    specTtsSavedMs?: number;
+    /** Speculative syntheses discarded in this caller turn (resume, changed words). */
+    specTtsDiscarded?: number;
+    /** Speech connections reopened in this caller turn because a generation was discarded. */
+    ttsReopened?: number;
 }
 
 /**
@@ -271,7 +294,15 @@ export interface CallUsageEvent {
     llmRequests: number;
     llmPromptTokens: number;
     llmCompletionTokens: number;
+    /** Characters sent to speech synthesis, discarded speculative replies included. */
     ttsChars: number;
+    /** ...of which in speculative replies discarded before confirmation (since 2026-12-04 evening). */
+    ttsCharsDiscarded?: number;
+    /** Speculative syntheses started / discarded (`cascade.speculativeTts`). */
+    specTtsGenerations?: number;
+    specTtsDiscarded?: number;
+    /** Speech connections reopened (cancelled or discarded generation). */
+    ttsReopened?: number;
     /** Agent audio received from speech synthesis. */
     ttsAudioMs: number;
     /** Only when `pricing` is configured; currency of the configured prices. */

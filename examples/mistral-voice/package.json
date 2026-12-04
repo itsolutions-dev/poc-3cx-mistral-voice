@@ -17,6 +17,7 @@
     "bench": "tsx src/bench/cli.ts",
     "report": "tsx src/report/cli.ts",
     "analyze-path": "tsx src/report/path-cli.ts",
+    "analyze-turns": "tsx src/report/turns-cli.ts",
     "analyze-recording": "tsx src/recording/cli.ts",
     "preflight": "tsx src/preflight/cli.ts"
   },
