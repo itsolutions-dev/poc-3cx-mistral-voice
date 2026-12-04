@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { errorMessage } from '../errors.ts';
@@ -45,7 +45,9 @@ function main(): void {
         }
         console.log(renderPathSplit(split));
         if (values.csv !== undefined) {
-            const out = resolve(process.cwd(), values.csv, `path-${runId}.csv`);
+            const dir = resolve(process.cwd(), values.csv);
+            mkdirSync(dir, { recursive: true });
+            const out = join(dir, `path-${runId}.csv`);
             writeFileSync(out, `${pathRowsCsv(split)}\n`, 'utf-8');
             console.log(`rows written to ${out}\n`);
         }
