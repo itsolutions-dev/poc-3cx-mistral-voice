@@ -7,7 +7,7 @@ import type { PcmSink, PcmSource } from '../src/bridge/tcx-audio-interface.ts';
 import { parseConfig } from '../src/config.ts';
 import type { CascadeConfig } from '../src/config.ts';
 import { CascadeEngine } from '../src/engine/cascade/cascade-engine.ts';
-import { ToolCallAccumulator, mapSttEvent, mapTtsEvent } from '../src/engine/cascade/mistral-adapters.ts';
+import { ToolCallAccumulator, mapSttEvent, mapTtsEvent, rawDoneUsage } from '../src/engine/cascade/mistral-adapters.ts';
 import { firstSentenceLength } from '../src/engine/cascade/text.ts';
 import type { ChatMessage, LlmClient, LlmDelta, SttEvent, SttStream, ToolSpec, TtsEvent, TtsStream } from '../src/engine/cascade/ports.ts';
 import { SpeechOutput } from '../src/engine/cascade/speech-output.ts';
@@ -120,7 +120,18 @@ describe('Mistral event mapping', () => {
         const pcm = new Uint8Array([1, 2, 3, 4]);
         const ev = mapTtsEvent({ type: 'speech.audio.delta', audioData: Buffer.from(pcm).toString('base64') });
         expect(ev).toEqual({ kind: 'audio', pcm });
-        expect(mapTtsEvent({ type: 'speech.audio.done', usage: {} })).toEqual({ kind: 'done' });
+        // Without the wire usage: the SDK's parsed object (its defaults fill missing token counts).
+        expect(mapTtsEvent({ type: 'speech.audio.done', usage: { promptTokens: 0 } })).toEqual({ kind: 'done', usage: { value: { promptTokens: 0 }, source: 'sdk' } });
+        expect(mapTtsEvent({ type: 'speech.audio.done', usage: {} }, { characters: 12 })).toEqual({ kind: 'done', usage: { value: { characters: 12 }, source: 'raw' } });
+    });
+
+    it('reads the usage of speech.audio.done from the raw message, counters only', () => {
+        const done = JSON.stringify({ type: 'speech.audio.done', usage: { prompt_tokens: 9, prompt_audio_seconds: null, details: { chars: 32 }, note: 'x'.repeat(80), list: [1] } });
+        expect(rawDoneUsage(done)).toEqual({ prompt_tokens: 9, prompt_audio_seconds: null, details: { chars: 32 }, note: '<string 80 chars>', list: '<array>' });
+        expect(rawDoneUsage(Buffer.from(done))).toEqual(rawDoneUsage(done));
+        expect(rawDoneUsage(JSON.stringify({ type: 'speech.audio.done' }))).toBeNull();
+        expect(rawDoneUsage(JSON.stringify({ type: 'speech.audio.delta', audio_data: 'AAAA' }))).toBeUndefined();
+        expect(rawDoneUsage('not json speech.audio.done')).toBeUndefined();
     });
 
     it('joins tool calls split over chunks', () => {
@@ -408,6 +419,10 @@ describe('CascadeEngine', () => {
         expect(usage?.sttAudioMs).not.toBe(1000);
         expect(usage?.sttAudioMs).toBeCloseTo((t.stt.audioBytes / 2 / 16_000) * 1000, 1);
         expect(t.tts().closed).toBe(true);
+        // One tts_usage per generation: characters sent and audio received (the fake sends no usage).
+        const ttsUsage = t.recorder.ofType('tts_usage');
+        expect(ttsUsage.map((u) => [u.charsSent, u.usageSource, u.speculative])).toEqual([[11, 'none', false], [21, 'none', false]]);
+        expect(ttsUsage[1]?.audioMs).toBeCloseTo(120, 0); // 20 ms on the first words + 100 ms at the flush
     });
 
     it('keeps a valid history: welcome in the system prompt, user and assistant alternating', async () => {
@@ -780,6 +795,7 @@ describe('CascadeEngine speculative synthesis (cascade.speculativeTts)', () => {
         expect(turn?.audioReleasedAt).toBeGreaterThanOrEqual(turn?.turnEndAt ?? Infinity);
         expect(turn?.specTtsSavedMs).toBeGreaterThan(0);
         expect(t.ttsConnections).toHaveLength(1);
+        expect(t.recorder.ofType('tts_usage').map((u) => [u.charsSent, u.speculative])).toEqual([[22, true]]);
         t.hangup.abort();
         await t.done;
         expect(t.recorder.ofType('call_usage')[0]).toMatchObject({ specTtsGenerations: 1, specTtsDiscarded: 0, ttsCharsDiscarded: 0, ttsReopened: 0, ttsChars: 22 });

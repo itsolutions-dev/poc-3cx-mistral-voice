@@ -2,12 +2,12 @@ import { Float32Carry } from '../../audio/pcm.ts';
 import type { CascadeConfig, PricingConfig } from '../../config.ts';
 import { errorMessage } from '../../errors.ts';
 import { maskText } from '../../log.ts';
-import type { CallUsageEvent, CascadeBargeInEvent, CascadeTurnEvent } from '../../metrics/events.ts';
+import type { CallUsageEvent, CascadeBargeInEvent, CascadeTurnEvent, TtsUsageEvent } from '../../metrics/events.ts';
 import { callerHangup, recordCallError, round2 } from '../voice-engine.ts';
 import type { EngineCall, VoiceEngine } from '../voice-engine.ts';
 import { SpeechOutput } from './speech-output.ts';
 import { countWords, firstSentenceLength, sameWords } from './text.ts';
-import type { ChatMessage, LlmClient, LlmToolCall, SttConnector, SttStream, ToolSpec, TtsConnector, TtsStream } from './ports.ts';
+import type { ChatMessage, LlmClient, LlmToolCall, SttConnector, SttStream, ToolSpec, TtsConnector, TtsEvent, TtsStream } from './ports.ts';
 
 export interface CascadeSettings {
     instructions: string;
@@ -187,6 +187,8 @@ class CascadeCall {
     private specTtsReply: Reply | null = null;
     /** Since the last confirmed caller turn: speculative syntheses discarded, connections reopened. */
     private readonly turnTts = { specDiscarded: 0, reopened: 0 };
+    /** The speech generation in progress on the connection: characters sent, samples received (tts_usage). */
+    private readonly ttsGen = { chars: 0, samples: 0 };
     private sttDone: { resolve: () => void; promise: Promise<void> };
     private readonly usage = {
         sttBytes: 0, sttAudioSeconds: null as number | null, llmRequests: 0, promptTokens: 0, completionTokens: 0, ttsChars: 0, ttsSamples: 0,
@@ -722,6 +724,7 @@ class CascadeCall {
         }
         reply.spokenChars += text.length;
         this.usage.ttsChars += text.length;
+        this.ttsGen.chars += text.length;
         try {
             await tts.sendText(text);
         } catch (err) {
@@ -778,17 +781,20 @@ class CascadeCall {
                     if (event.kind === 'audio') {
                         const samples = this.carry.push(event.pcm);
                         this.usage.ttsSamples += samples.length;
+                        this.ttsGen.samples += samples.length;
                         if (spec.metrics.ttsFirstAudioAt === null) spec.metrics.ttsFirstAudioAt = this.call.clock.now();
                         spec.heldAudio.push(samples);
                     } else {
                         this.carry.reset();
                         spec.ttsDone = true;
+                        this.recordTtsUsage(event, true);
                     }
                     continue;
                 }
                 if (event.kind === 'audio') {
                     const samples = this.carry.push(event.pcm);
                     this.usage.ttsSamples += samples.length;
+                    this.ttsGen.samples += samples.length;
                     if (reply === null || reply.cancelled) continue;
                     if (reply.metrics.ttsFirstAudioAt === null) {
                         reply.metrics.ttsFirstAudioAt = this.call.clock.now();
@@ -797,6 +803,7 @@ class CascadeCall {
                     this.output.enqueue(samples);
                 } else if (event.kind === 'done') {
                     this.carry.reset();
+                    this.recordTtsUsage(event, false);
                     this.output.endUtterance();
                     if (reply !== null && !reply.cancelled && !reply.ttsDone) {
                         reply.ttsDone = true;
@@ -813,6 +820,23 @@ class CascadeCall {
         }
     }
 
+    /** One generation closed by the provider: its usage as sent, against what we sent. */
+    private recordTtsUsage(event: Extract<TtsEvent, { kind: 'done' }>, speculative: boolean): void {
+        const record: TtsUsageEvent = {
+            type: 'tts_usage',
+            ts: this.call.clock.now(),
+            callId: this.call.callId,
+            usage: event.usage?.value ?? null,
+            usageSource: event.usage?.source ?? 'none',
+            charsSent: this.ttsGen.chars,
+            audioMs: round2((this.ttsGen.samples / this.cfg.tts.sampleRate) * 1000),
+            speculative,
+        };
+        this.call.recorder.record(record);
+        this.ttsGen.chars = 0;
+        this.ttsGen.samples = 0;
+    }
+
     private onTtsFailure(err: unknown): void {
         if (this.ending) return;
         recordCallError(this.call, 'session', err, true);
@@ -824,6 +848,9 @@ class CascadeCall {
         const old = this.tts;
         this.tts = null;
         this.carry.reset();
+        // The generation in progress is lost with the connection: no done, no tts_usage for it.
+        this.ttsGen.chars = 0;
+        this.ttsGen.samples = 0;
         this.usage.ttsReopened++;
         this.turnTts.reopened++;
         const spec = this.specTtsReply;

@@ -100,9 +100,12 @@ export function createTtsConnector(apiKey: string, server: Server, model: string
 
 class MistralTtsStream implements TtsStream {
     private readonly connection: RealtimeSpeechConnection;
+    /** Raw `usage` of each `speech.audio.done` received, in order; null when the wire is not readable. */
+    private readonly rawUsages: (Record<string, unknown> | null)[] | null;
 
     constructor(connection: RealtimeSpeechConnection) {
         this.connection = connection;
+        this.rawUsages = watchRawSpeechUsage(connection);
     }
 
     sendText(text: string): Promise<void> {
@@ -119,14 +122,67 @@ class MistralTtsStream implements TtsStream {
 
     async *events(): AsyncIterable<TtsEvent> {
         for await (const event of this.connection.events()) {
-            const mapped = mapTtsEvent(event);
+            // The wire listener runs when the message arrives, before the parsed event is read here.
+            const raw = event.type === 'speech.audio.done' && this.rawUsages !== null ? this.rawUsages.shift() : undefined;
+            const mapped = mapTtsEvent(event, raw);
             if (mapped !== null) yield mapped;
         }
     }
 }
 
-/** Exported for tests. */
-export function mapTtsEvent(event: RealtimeSpeechEvent): TtsEvent | null {
+interface MessageSource {
+    addEventListener(type: 'message', listener: (event: { data: unknown }) => void): void;
+}
+
+/**
+ * Reads the `usage` of `speech.audio.done` as Mistral sends it. The SDK parses it with defaults
+ * (missing token counts become 0), so the parsed event cannot tell which fields are filled. A
+ * second listener on the connection's WebSocket (a private field of the SDK class, read without
+ * changing it) sees the same messages. Returns null if the WebSocket is not reachable.
+ */
+function watchRawSpeechUsage(connection: RealtimeSpeechConnection): (Record<string, unknown> | null)[] | null {
+    const ws = (connection as unknown as { websocket?: Partial<MessageSource> }).websocket;
+    if (ws === undefined || typeof ws.addEventListener !== 'function') return null;
+    const usages: (Record<string, unknown> | null)[] = [];
+    ws.addEventListener('message', (event) => {
+        const usage = rawDoneUsage(event.data);
+        if (usage !== undefined) usages.push(usage);
+    });
+    return usages;
+}
+
+/** The `usage` of a raw `speech.audio.done` message (null if it has none); undefined for other messages. */
+export function rawDoneUsage(data: unknown): Record<string, unknown> | null | undefined {
+    let text: string;
+    if (typeof data === 'string') text = data;
+    else if (Array.isArray(data)) text = Buffer.concat(data.filter((d): d is Buffer => Buffer.isBuffer(d))).toString('utf8');
+    else if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) text = Buffer.from(data as ArrayBuffer).toString('utf8');
+    else return undefined;
+    // Audio deltas are large: skip anything that is not a done message without parsing it.
+    if (!text.includes('speech.audio.done')) return undefined;
+    try {
+        const msg = JSON.parse(text) as { type?: unknown; usage?: unknown };
+        if (msg.type !== 'speech.audio.done') return undefined;
+        return typeof msg.usage === 'object' && msg.usage !== null && !Array.isArray(msg.usage) ? safeUsage(msg.usage as Record<string, unknown>) : null;
+    } catch {
+        return undefined;
+    }
+}
+
+/** Usage counters only: numbers, booleans, null, short strings, nested objects of those. Never text. */
+function safeUsage(obj: Record<string, unknown>, depth = 0): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(obj)) {
+        if (v === null || typeof v === 'number' || typeof v === 'boolean') out[k] = v;
+        else if (typeof v === 'string') out[k] = v.length <= 40 ? v : `<string ${v.length} chars>`;
+        else if (typeof v === 'object' && !Array.isArray(v) && depth < 2) out[k] = safeUsage(v as Record<string, unknown>, depth + 1);
+        else out[k] = `<${Array.isArray(v) ? 'array' : typeof v}>`;
+    }
+    return out;
+}
+
+/** Exported for tests. `rawUsage`: the done message's usage read from the wire, when available. */
+export function mapTtsEvent(event: RealtimeSpeechEvent, rawUsage?: Record<string, unknown> | null): TtsEvent | null {
     const error = eventError(event);
     if (error !== null) return { kind: 'error', message: error };
     if ('raw' in event) return null; // unknown event type without an error
@@ -134,7 +190,9 @@ export function mapTtsEvent(event: RealtimeSpeechEvent): TtsEvent | null {
         case 'speech.audio.delta':
             return { kind: 'audio', pcm: audioBytes(event) };
         case 'speech.audio.done':
-            return { kind: 'done' };
+            return rawUsage !== undefined
+                ? { kind: 'done', usage: { value: rawUsage, source: 'raw' } }
+                : { kind: 'done', usage: { value: safeUsage(event.usage as Record<string, unknown>), source: 'sdk' } };
         default:
             return null;
     }

@@ -26,7 +26,14 @@ export type SttConnector = () => Promise<SttStream>;
 
 export type TtsEvent =
     | { kind: 'audio'; pcm: Uint8Array }
-    | { kind: 'done' }
+    | {
+        kind: 'done';
+        /**
+         * The provider's `usage` of the generation. `raw`: as received on the wire; `sdk`: as parsed
+         * by the SDK, which fills missing token counts with 0 (absent and 0 look the same).
+         */
+        usage?: { value: Record<string, unknown> | null; source: 'raw' | 'sdk' } | undefined;
+    }
     | { kind: 'error'; message: string };
 
 /**

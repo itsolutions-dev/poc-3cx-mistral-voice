@@ -280,6 +280,26 @@ export interface SttTraceEvent {
     chars: number;
 }
 
+/**
+ * Cascade engine only (since 2026-12-04 evening): one finished speech generation, with the
+ * `usage` Mistral sent in `speech.audio.done`, to see what it bills on (characters, tokens,
+ * audio seconds) against what we sent. Only counters are kept, never text.
+ */
+export interface TtsUsageEvent {
+    type: 'tts_usage';
+    ts: number;
+    callId: string;
+    /** The usage object as received (`raw`), or as parsed by the SDK with defaults (`sdk`). */
+    usage: Record<string, unknown> | null;
+    usageSource: 'raw' | 'sdk' | 'none';
+    /** Characters sent in this generation (since the previous done on the connection). */
+    charsSent: number;
+    /** Audio received in this generation. */
+    audioMs: number;
+    /** The generation was a speculative reply not yet confirmed. */
+    speculative: boolean;
+}
+
 /** Cascade engine only: consumption of one call, the input of the cost per minute. */
 export interface CallUsageEvent {
     type: 'call_usage';
@@ -448,6 +468,7 @@ export type MetricEvent =
     | CascadeBargeInEvent
     | SttTraceEvent
     | CallUsageEvent
+    | TtsUsageEvent
     | AvailabilityProbeEvent
     | CascadeProbeEvent
     | PreflightCheckEvent

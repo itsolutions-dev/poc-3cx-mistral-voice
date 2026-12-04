@@ -66,6 +66,10 @@ Caller ── 3CX ── bridge ─┬─ realtime transcription (WebSocket, 16 
   `specTtsDiscarded`, `ttsReopened`; `call_usage` reports `ttsCharsDiscarded` (the extra cost).
   It saves time only when the model's first word comes before `turn.end`: on the phone calls of
   2026-12-04 that was 5 turns out of 29 (`docs/poc-0b-addendum-2.md`).
+- `tts_usage`, one per speech generation: the `usage` of `speech.audio.done` as Mistral sends it
+  (read from the WebSocket, because the SDK fills missing token counts with 0; `usageSource: sdk`
+  if the wire is not readable), with the characters we sent (`charsSent`) and the audio received.
+  Counters only, never text.
 - Speech is paced at one 20 ms frame every 20 ms, like the session mixer: synthesis is faster than
   real time, and writing it in bursts would overflow the 3CX buffer cap.
 - Barge-in: Voxtral's `turn.start`, or the bridge's own VAD (`bridge.localBargeInMuteMs` > 0), while
