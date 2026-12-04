@@ -4,7 +4,7 @@ Addendum a `docs/poc-0b-report.md`, 4 dicembre 2026.
 Branch `claude/phase-0b-cascade` (non pushato), cartella `examples/mistral-voice`.
 Legenda: **[M]** misurato, **[D]** dedotto.
 
-> **Stato: bozza.** Codice e procedure sono pronti e provati con test unitari. I run di carico (§ 2) sono fatti; la prova al telefono (§ 3) e la sonda di 24 ore (§ 4) no: le loro tabelle sono vuote (`—`).
+> **Stato: bozza.** Run di carico (§ 2) e telefonate (§ 3) sono fatti. La sonda di 24 ore (§ 4) è in corso fino al 5 dicembre verso le 11:55 UTC: la sua tabella è vuota (`—`).
 
 Decisioni già prese, non rimesse in discussione: motore a cascata, server `eu`, configurazione da `config.yaml`, ritardo di trascrizione 160 ms, attesa a fine turno 50 ms.
 
@@ -124,10 +124,36 @@ Lettura:
 
 ### 3.2 Risultati
 
-| Motore | Acustica p50 / p95 | Registrazione 3CX p50 / p95 | Lato agente stesso periodo p50 / p95 | Lato bot stesso periodo p50 / p95 |
-| --- | --- | --- | --- | --- |
-| Cascata (`eu`) | — | — | — | — |
-| Managed (`global`) | — | — | — | — |
+Telefonate del 4 dicembre dall'interno 3CX 512, con la scaletta dell'Appendice A, registrate da 3CX. L'agente è sul server Linux.
+
+| Telefonata (registrazione ↔ agente) | Motore | Carico | Risposte abbinate | Registrazione 3CX p50 / p95 | Lato agente p50 / p95 | Differenza p50 (min–max) |
+| --- | --- | --- | --- | --- | --- | --- |
+| **B**: 1162 ↔ `agent-1163` | cascata (`eu`) | nessuno | 9 | **2880 / 4680** | 2181 / 2620 | 660 (360–2458) |
+| **C**: 1164 ↔ `agent-1165` | managed (`global`) | nessuno | 9 | **2700 / 3120** | 2202 / 2562 | 518 (477–636) |
+| 1143 ↔ `agent-1144` | cascata | 4 chiamate del bot attive all'avvio | 6 | 2620 / 2760 | 2064 / 2107 | 556 (453–655) |
+| 1149 ↔ `agent-1150` | cascata | 4 chiamate del bot per tutta la telefonata | 7 | 3060 / 5480 | 2167 / 2649 | 974 (773–2831) |
+
+Tutti i valori in ms [M].
+- **Registrazione 3CX:** fine della domanda → inizio della risposta, misurata da `yarn analyze-recording --channels caller,agent`.
+- **Lato agente:** `turn_latency` sullo stesso turno.
+- **Abbinamento:** la registrazione è allineata all'orologio dell'agente sull'inizio delle risposte. Contano solo le risposte senza dubbi trovate da entrambi.
+- **Differenza:** registrazione − lato agente, cioè il percorso PBX in andata e ritorno più lo scarto fra i due VAD sulla fine della domanda. Senza un orologio comune le due direzioni non si separano.
+- **Senza abbinamento**, cioè su tutte le risposte trovate nella registrazione:
+  - B: n = 10, p50 2880, p95 8020 ms. Il caso a 8,0 s è un turno con 7,7 s di lato agente;
+  - C: n = 13, p50 2800, p95 4340 ms.
+- **Lato bot stesso periodo:** non applicabile, perché B e C sono state fatte senza bot.
+- **Registrazione acustica:** non fatta, perché le telefonate partivano da un interno 3CX. La tratta fra il telefono del chiamante e il PBX non è misurata.
+
+Lettura:
+- **A riposo, vista da 3CX, la latenza percepita è circa 2,7–2,9 s di mediana con entrambi i motori** [M]. Il lato agente è circa 2,2 s in entrambi [M]. Con le domande vere è più alto che con i prompt del bot (1,5–1,6 s, § 2): sono più varie, e il lato agente comprende anche la fine della domanda vista dal VAD dell'agente [D].
+- **Managed contro cascata:** il managed ha la coda più corta, p95 3,1 s contro 4,7 s, e una differenza più costante. Con 9 risposte per motore lo scarto fra le mediane, 180 ms, sta dentro la variabilità di una singola telefonata [D]. Non giustifica di cambiare la decisione sul motore.
+- **Il percorso PBX più lo scarto dei VAD vale circa 0,5–0,66 s a riposo** [M]. È più dei 254 ms misurati dal bot (§ 2), perché qui pesa anche il modo in cui il VAD della registrazione e quello dell'agente collocano la fine della domanda [D].
+- **Effetto del carico su una chiamata vera: non concluso** [D]:
+  - una telefonata sotto carico (1144) è come la B;
+  - l'altra (1150) ha circa 300 ms in più;
+  - lo stream del bot invece mostrava sempre 0,5–1 s in più (§ 2.2).
+
+  Servono più telefonate sotto carico per una risposta.
 
 ## 4. Disponibilità della cascata
 
@@ -180,16 +206,34 @@ In tutto **~$0,017 al minuto di chiamata** [D]. Costi dei run:
 
 ## 5. Cosa cambia per l'obiettivo di latenza
 
-_Da scrivere dopo le misure._
+### 5.1 Dove fissare l'obiettivo
 
-Impostazione proposta [D]:
-- l'obiettivo si fissa sulla latenza acustica, cioè quello che sente il cliente;
-- si scompone in:
-  - lato agente, quello che controlliamo;
-  - percorso PBX, misurato in § 2;
-  - rete telefonica, misurata in § 3.
+Proposta [D]: fissare l'obiettivo sulla **pausa fra la fine della domanda e l'inizio della risposta, misurata sulla registrazione stereo di 3CX** con `yarn analyze-recording --channels caller,agent`. Motivi:
+- è quello che il cliente sente, meno la tratta del suo telefono, che non controlliamo e che dipende dal suo operatore;
+- si misura su ogni chiamata registrata, senza strumenti in più: serve solo la registrazione attiva sull'utente o sulla coda;
+- è riproducibile, ed è scomponibile con le misure che già abbiamo:
 
-La proposta numerica arriverà con le misure.
+| Parte | Come si misura | Valore a riposo, cascata |
+| --- | --- | --- |
+| Lato agente | `turn_latency` | p50 2,18 s, p95 2,62 s (telefonata B) [M] |
+| Percorso PBX + scarto dei VAD | registrazione − lato agente | p50 0,66 s (B), 0,52 s (C) [M] |
+| Effetto del carico su 3CX | bot sul server (§ 2) | da 0 a +1 s per chiamata, fisso, quando più chiamate partono insieme [M sul bot; non concluso al telefono] |
+| Tratta del telefono del cliente | — | non misurata |
+
+### 5.2 Valori proposti
+
+Valori misurati a riposo [M]: **p50 2,9 s e p95 4,7 s** con la cascata (B), **2,7 / 3,1 s** con il managed (C).
+
+Proposta [D], misurata sulla registrazione 3CX:
+- **p50 ≤ 2,5 s e p95 ≤ 3,5 s**, a riposo e con le chiamate contemporanee previste dal cliente;
+- nessuna chiamata con un ritardo fisso in più oltre 0,3 s rispetto a quelle a riposo.
+
+Come arrivarci [D]:
+- **Lato agente: −0,4 s di mediana.** Oggi è circa 2,2 s con domande vere, contro 1,5–1,6 s con i prompt del bot; la parte da ridurre è capire prima che la domanda è finita. La regola del brief esclude di cambiare il ritardo di trascrizione e l'attesa a fine turno senza una nuova decisione, quindi questa parte va decisa.
+- **Coda: p95 da 4,7 a 3,5 s.** Va tolto il caso raro di 7–8 s, un turno singolo della B, da indagare.
+- **Ritardo di 3CX sotto carico:** se le telefonate vere lo confermano, va segnalato a 3CX con i dati del § 2.2. Dal nostro lato non si corregge.
+
+I numeri vanno confermati con più telefonate per motore: queste sono 9 risposte per telefonata.
 
 ## 6. Modifiche al codice
 
@@ -200,6 +244,7 @@ La proposta numerica arriverà con le misure.
 | `45dd39d` | `yarn analyze-recording`: pause fra i turni in una registrazione |
 | `92f11a8` | `yarn probe --engine cascade` e sezione 4b di `yarn report` |
 | `48ac9c0` | `yarn analyze-path --csv` crea la cartella di uscita |
+| `e9fa446` | `yarn analyze-recording --channels` e `--caller-threshold`: ruoli dai canali di una registrazione stereo di 3CX; cartella `recordings/` esclusa da git |
 | `ef84341` | Agente: evento diagnostico `agent_tx_stream`, cioè l'audio in coda nella POST del writer di 3CX, osservata con `diagnostics_channel` senza toccare l'SDK né il percorso audio |
 
 Non toccati:
