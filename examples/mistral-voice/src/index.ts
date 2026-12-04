@@ -1,5 +1,6 @@
 import { CallControlClient } from '@3cx/call-control-sdk';
 import { AgentServer } from './bridge/agent-server.ts';
+import { TxStreamProbe } from './bridge/tx-stream-probe.ts';
 import { loadConfig, requireSecret } from './config.ts';
 import { createEngine } from './engine/create-engine.ts';
 import { errorMessage } from './errors.ts';
@@ -20,6 +21,7 @@ async function main(): Promise<void> {
     recorder.record(hostInfo('agent', systemClock));
     const client = new CallControlClient({ pbxBase: config.pbxBase, appId: config.agent.appId, appSecret });
     const engine = createEngine(config, mistralApiKey);
+    const txProbe = new TxStreamProbe({ clock: systemClock, recorder });
 
     const server = new AgentServer({
         client,
@@ -28,6 +30,7 @@ async function main(): Promise<void> {
         recorder,
         clock: systemClock,
         log,
+        txProbe,
     });
     const sampler = new ProcessSampler({
         process: 'agent',
@@ -51,6 +54,7 @@ async function main(): Promise<void> {
         stopping = true;
         log.info({ signal }, 'shutting down');
         await server.stop();
+        txProbe.close();
         sampler.stop();
         client.disconnect();
         await recorder.close();

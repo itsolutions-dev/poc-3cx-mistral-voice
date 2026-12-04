@@ -7,6 +7,7 @@ import type { Clock } from '../metrics/clock.ts';
 import type { MetricRecorder } from '../metrics/recorder.ts';
 import type { VoiceEngine } from '../engine/voice-engine.ts';
 import { runAgentCall } from './call-bridge.ts';
+import type { TxStreamProbe } from './tx-stream-probe.ts';
 
 export interface AgentServerDeps {
     client: CallControlClient;
@@ -15,6 +16,8 @@ export interface AgentServerDeps {
     recorder: MetricRecorder;
     clock: Clock;
     log: Logger;
+    /** Diagnostic of the agent → caller writer; optional. */
+    txProbe?: TxStreamProbe;
 }
 
 interface ActiveCall {
@@ -87,6 +90,7 @@ export class AgentServer {
             clock,
             log,
             callerGone: controller.signal,
+            ...(this.deps.txProbe === undefined ? {} : { txProbe: this.deps.txProbe }),
         })
             .catch((err: unknown) => log.error({ err: errorMessage(err) }, 'bridge crashed'))
             .finally(() => this.calls.delete(participant.id));

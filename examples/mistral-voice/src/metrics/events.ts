@@ -360,7 +360,49 @@ export interface BenchResultEvent {
     pacingLateP99Ms: number;
 }
 
+/**
+ * Diagnostic, agent side: one POST session of the 3CX audio writer (the stream
+ * that carries the agent's voice to the caller). Audio queued inside the agent
+ * process (the SDK's PassThrough plus the HTTP request and socket buffers) is a
+ * delay the caller hears; this records how much there is, sampled every
+ * `stepMs` for the first seconds, and when the HTTP connection really came up.
+ * Bytes are converted to audio ms at 8 kHz 16-bit mono (16 bytes per ms).
+ */
+export interface AgentTxStreamEvent {
+    type: 'agent_tx_stream';
+    ts: number;
+    callId: string;
+    participantId: number;
+    /** 1 for the first POST of the call, then one more per SDK reconnect. */
+    session: number;
+    /** When the bridge created the audio writer (the SDK starts pacing then). */
+    writerAt: number;
+    /** When the HTTP request object was created. */
+    requestAt: number;
+    socketAt: number | null;
+    /** The request got a keep-alive socket that was already connected. */
+    socketReused: boolean | null;
+    connectAt: number | null;
+    secureAt: number | null;
+    endedAt: number;
+    endReason: 'request_closed' | 'call_ended';
+    stepMs: number;
+    /** Queued audio in ms at each step from requestAt (detail window only). */
+    backlogMs: number[];
+    /** socket.bytesWritten at each step (the socket may be shared through keep-alive). */
+    sentBytes: number[];
+    backlogMaxMs: number;
+    backlogAtSecureMs: number | null;
+    /** After the detail window, sampled every second. */
+    steadyBacklogP50Ms: number | null;
+    steadyBacklogMaxMs: number | null;
+    backlogFinalMs: number;
+    /** The agent's own queue before the SDK paces it (speech not yet sent), max over the session. */
+    pcmQueueMaxMs: number;
+}
+
 export type MetricEvent =
+    | AgentTxStreamEvent
     | ProcessSampleEvent
     | RunMarkerEvent
     | CallStartedEvent

@@ -9,6 +9,7 @@ import type { EngineCall, VoiceEngine } from '../engine/voice-engine.ts';
 import { AgentCallMeter } from './agent-call-meter.ts';
 import { TcxAudioInterface } from './tcx-audio-interface.ts';
 import type { PcmSink, PcmSource } from './tcx-audio-interface.ts';
+import type { TxStreamProbe, TxWriterLike } from './tx-stream-probe.ts';
 
 /** The parts of a 3CX participant the bridge needs (keeps the SDK out of tests). */
 export interface BridgeParticipant {
@@ -29,6 +30,8 @@ export interface AgentCallDeps {
     log: Logger;
     /** Aborted when the caller hangs up (participantDisconnected). */
     callerGone: AbortSignal;
+    /** Diagnostic of the agent → caller writer (agent_tx_stream); optional. */
+    txProbe?: TxStreamProbe;
 }
 
 /**
@@ -48,9 +51,11 @@ export async function runAgentCall(deps: AgentCallDeps): Promise<void> {
         interruptionWindowMs: deps.bridge.interruptionWindowMs,
         recorder,
     });
+    const sink = participant.getAudioWriter();
+    const stopTxProbe = deps.txProbe?.watch(participant.id, callId, sink as PcmSink & TxWriterLike);
     const audio = new TcxAudioInterface({
         openInput: () => participant.getAudioStream(),
-        sink: participant.getAudioWriter(),
+        sink,
         meter,
         clock,
         dropSilentFrames: deps.bridge.dropSilentFrames,
@@ -84,6 +89,7 @@ export async function runAgentCall(deps: AgentCallDeps): Promise<void> {
         await audio.stop();
     } finally {
         meter.finish(clock.now());
+        stopTxProbe?.();
         // Never leave the caller in silence when the agent side died first.
         if (!deps.callerGone.aborted) {
             await participant.drop().catch((err: unknown) => log.warn({ err: errorMessage(err) }, 'drop failed'));
