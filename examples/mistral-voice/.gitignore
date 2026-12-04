@@ -2,3 +2,5 @@ config.yaml
 results/
 prompts/*.wav
 !prompts/.gitkeep
+recordings/
+config-*.yaml

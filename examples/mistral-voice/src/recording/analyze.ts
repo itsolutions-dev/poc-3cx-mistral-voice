@@ -20,8 +20,11 @@ export interface MonoAudio {
     samples: Int16Array;
 }
 
-/** Reads PCM 16/24/32-bit integer or 32-bit float WAV, any rate; stereo is mixed down. */
-export function parseAnyWav(buf: Buffer, name: string): MonoAudio {
+/**
+ * Reads PCM 16/24/32-bit integer or 32-bit float WAV, any rate; stereo is mixed
+ * down, or with `channel` (0 = left) only that channel is kept.
+ */
+export function parseAnyWav(buf: Buffer, name: string, channel?: number): MonoAudio {
     if (buf.length < 12 || buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') {
         throw new PocError('wav_invalid', `${name}: not a RIFF/WAVE file (convert with: ffmpeg -i input -ac 1 -c:a pcm_s16le output.wav)`);
     }
@@ -43,15 +46,20 @@ export function parseAnyWav(buf: Buffer, name: string): MonoAudio {
             if (!supported || channels < 1) {
                 throw new PocError('wav_invalid', `${name}: unsupported WAV (format ${format}, ${bits} bit, ${channels} channels); convert with: ffmpeg -i input -ac 1 -c:a pcm_s16le output.wav`);
             }
+            if (channel !== undefined && (channel < 0 || channel >= channels)) {
+                throw new PocError('wav_invalid', `${name}: channel ${channel + 1} requested, the file has ${channels}`);
+            }
             // Streamed WAVs may declare a placeholder size: read what is there.
             const end = size === 0 || size === 0xffffffff ? buf.length : Math.min(buf.length, body + size);
             const bytes = bits / 8;
             const frames = Math.floor((end - body) / (bytes * channels));
             const out = new Int16Array(frames);
+            const from = channel ?? 0;
+            const to = channel === undefined ? channels : channel + 1;
             for (let i = 0; i < frames; i++) {
                 let sum = 0;
-                for (let c = 0; c < channels; c++) sum += readSample(buf, body + (i * channels + c) * bytes, format, bits);
-                out[i] = Math.max(-32768, Math.min(32767, Math.round((sum / channels) * 32767)));
+                for (let c = from; c < to; c++) sum += readSample(buf, body + (i * channels + c) * bytes, format, bits);
+                out[i] = Math.max(-32768, Math.min(32767, Math.round((sum / (to - from)) * 32767)));
             }
             return { sampleRate, channels, bitsPerSample: bits, samples: out };
         }
@@ -292,6 +300,67 @@ export function analyzeTurns(segments: readonly Segment[], opts: TurnOptions = D
     };
 }
 
+/**
+ * Turns and pauses of a recording with one party per channel (the 3CX call
+ * recording is stereo: caller on one side, agent on the other). The roles come
+ * from the channels, not from an assumed alternation: a turn is a run of one
+ * party's segments not interrupted by the other party's speech, however long
+ * its inner pauses. An answer pause is the start of the agent's next turn minus
+ * the end of the caller's turn; negative when the agent started while the caller
+ * was still speaking.
+ */
+export function analyzeChannels(caller: readonly Segment[], agent: readonly Segment[], opts: { expectQuestions?: number } = {}): RecordingAnalysis {
+    const tagged = [...caller.map((s) => ({ ...s, role: 'caller' as Role })), ...agent.map((s) => ({ ...s, role: 'agent' as Role }))].sort((a, b) => a.start - b.start);
+    const turns: Turn[] = [];
+    const pauses: Pause[] = [];
+    const warnings: string[] = [];
+    for (const seg of tagged) {
+        const last = turns.at(-1);
+        if (last !== undefined && last.role === seg.role) {
+            const gapMs = (seg.start - last.end) * 1000;
+            if (gapMs > 0) pauses.push({ start: last.end, end: seg.start, durationMs: round1(gapMs), kind: 'inner', doubts: [] });
+            const span = (last.end - last.start) + (seg.end - seg.start);
+            last.levelDbfs = (last.levelDbfs * (last.end - last.start) + seg.levelDbfs * (seg.end - seg.start)) / Math.max(span, 1e-9);
+            last.longestInnerPauseMs = Math.max(last.longestInnerPauseMs, Math.max(0, gapMs));
+            last.end = Math.max(last.end, seg.end);
+            last.segments++;
+            continue;
+        }
+        if (last !== undefined) {
+            const gapMs = (seg.start - last.end) * 1000;
+            const doubts: string[] = [];
+            const prevMs = (last.end - last.start) * 1000;
+            if (prevMs < SHORT_TURN_MS) doubts.push(`turno ${last.index} corto (${Math.round(prevMs)} ms): rumore, eco o «sì»?`);
+            if (gapMs < 0) doubts.push('sovrapposizione: la parte successiva ha iniziato prima che l\'altra finisse');
+            const kind = seg.role === 'agent' ? 'answer' : 'reaction';
+            if (kind === 'answer' && gapMs > LONG_ANSWER_MS) doubts.push(`attesa oltre ${LONG_ANSWER_MS / 1000} s: risposta mancata?`);
+            pauses.push({ start: last.end, end: seg.start, durationMs: round1(gapMs), kind, doubts });
+        }
+        turns.push({ index: turns.length, role: seg.role, start: seg.start, end: seg.end, segments: 1, levelDbfs: seg.levelDbfs, longestInnerPauseMs: 0 });
+    }
+    // A short turn after the pause is doubtful too (a noise heard as the answer).
+    let t = 0;
+    for (const p of pauses) {
+        if (p.kind === 'inner') continue;
+        t++;
+        const after = turns[t];
+        if (after !== undefined && (after.end - after.start) * 1000 < SHORT_TURN_MS) p.doubts.push(`turno ${after.index} corto (${Math.round((after.end - after.start) * 1000)} ms): rumore, eco o «sì»?`);
+    }
+    if (turns[0]?.role === 'caller') warnings.push('il primo a parlare è il chiamante: i canali sono forse invertiti?');
+    const callerTurns = turns.filter((x) => x.role === 'caller').length;
+    if (opts.expectQuestions !== undefined && callerTurns !== opts.expectQuestions) {
+        warnings.push(`attese ${opts.expectQuestions} domande, trovati ${callerTurns} turni del chiamante (con la chiusura sono attesi ${opts.expectQuestions + 1})`);
+    }
+    const answers = pauses.filter((p) => p.kind === 'answer');
+    return {
+        turns: turns.map((x) => ({ ...x, levelDbfs: round1(x.levelDbfs), longestInnerPauseMs: round1(x.longestInnerPauseMs) })),
+        pauses,
+        answer: stats(answers.map((p) => p.durationMs)),
+        answerClean: stats(answers.filter((p) => p.doubts.length === 0).map((p) => p.durationMs)),
+        warnings,
+    };
+}
+
 // ---------------------------------------------------------------------------
 // Text output
 
@@ -308,17 +377,33 @@ function msOrDash(v: number | null): string {
 const ROLE_LABEL: Record<Role, string> = { agent: 'agente', caller: 'chiamante' };
 const KIND_LABEL: Record<Pause['kind'], string> = { inner: 'interna', answer: 'chiamante → agente', reaction: 'agente → chiamante' };
 
-export function renderAnalysis(file: string, audio: MonoAudio, seg: SegmentResult, a: RecordingAnalysis): string {
+function levelLine(label: string, seg: SegmentResult): string {
+    return `${label}rumore di fondo ${seg.noiseFloorDbfs} dBFS, parlato ~${seg.speechLevelDbfs} dBFS, soglia VAD ${seg.thresholdDbfs} dBFS, segmenti ${seg.segments.length}`;
+}
+
+/**
+ * Text report. `seg` is one result (mixed-down file) or one per role (channel
+ * mode); with channels the roles are read from them and inner pauses are left
+ * out of the table (they are part of a party's own speech).
+ */
+export function renderAnalysis(file: string, audio: MonoAudio, seg: SegmentResult | { caller: SegmentResult; agent: SegmentResult; channels: string }, a: RecordingAnalysis): string {
+    const byChannel = 'caller' in seg;
+    const duration = byChannel ? seg.caller.durationS : seg.durationS;
+    const shown = byChannel ? a.pauses.filter((p) => p.kind !== 'inner') : a.pauses;
     const lines = [
-        `File: ${file} (${audio.sampleRate} Hz, ${audio.bitsPerSample} bit, canali: ${audio.channels}, ${seg.durationS.toFixed(1)} s)`,
-        `Livelli: rumore di fondo ${seg.noiseFloorDbfs} dBFS, parlato ~${seg.speechLevelDbfs} dBFS, soglia VAD ${seg.thresholdDbfs} dBFS`,
-        `Segmenti di parlato: ${seg.segments.length}; turni: ${a.turns.length}`,
+        `File: ${file} (${audio.sampleRate} Hz, ${audio.bitsPerSample} bit, canali: ${audio.channels}, ${duration.toFixed(1)} s)`,
+        ...(byChannel
+            ? [`Ruoli dai canali: ${seg.channels}`, levelLine('Chiamante: ', seg.caller), levelLine('Agente: ', seg.agent)]
+            : [levelLine('Livelli: ', seg)]),
+        `Turni: ${a.turns.length}`,
         '',
         '| # | Inizio | Fine | Durata | Tipo | Dubbi |',
         '| --- | --- | --- | --- | --- | --- |',
-        ...a.pauses.map((p, i) => `| ${i + 1} | ${clock(p.start)} | ${clock(p.end)} | ${Math.round(p.durationMs)} ms | ${KIND_LABEL[p.kind]} | ${p.doubts.join('; ')} |`),
+        ...shown.map((p, i) => `| ${i + 1} | ${clock(p.start)} | ${clock(p.end)} | ${Math.round(p.durationMs)} ms | ${KIND_LABEL[p.kind]} | ${p.doubts.join('; ')} |`),
         '',
-        `Pause fra domanda e risposta (chiamante → agente), assumendo che i turni si alternino a partire da: ${a.turns[0] === undefined ? '—' : ROLE_LABEL[a.turns[0].role]}`,
+        byChannel
+            ? 'Pause fra domanda e risposta (chiamante → agente), ruoli dai canali'
+            : `Pause fra domanda e risposta (chiamante → agente), assumendo che i turni si alternino a partire da: ${a.turns[0] === undefined ? '—' : ROLE_LABEL[a.turns[0].role]}`,
         `- tutte: n=${a.answer.n}, p50 ${msOrDash(a.answer.p50)}, p95 ${msOrDash(a.answer.p95)}, min ${msOrDash(a.answer.min)}, max ${msOrDash(a.answer.max)}`,
         `- senza i casi dubbi: n=${a.answerClean.n}, p50 ${msOrDash(a.answerClean.p50)}, p95 ${msOrDash(a.answerClean.p95)}`,
     ];

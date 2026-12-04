@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { analyzeTurns, findSegments, parseAnyWav } from '../src/recording/analyze.ts';
+import { analyzeChannels, analyzeTurns, findSegments, parseAnyWav } from '../src/recording/analyze.ts';
 import type { MonoAudio, Segment } from '../src/recording/analyze.ts';
 
 const RATE = 16_000;
@@ -114,5 +114,47 @@ describe('analyze-recording', () => {
         expect(doubtful.flatMap((p) => p.doubts).join(' ')).toMatch(/corto|volume/);
         expect(a.warnings.some((w) => w.includes('attese 1 domande'))).toBe(true);
         expect(a.answerClean.n).toBeLessThan(a.answer.n);
+    });
+
+    it('stereo with one party per channel: roles from the channels, long inner pauses kept inside the turn', () => {
+        // Left = caller, right = agent (3CX call recording); the agent's answer has a 900 ms pause
+        // inside, which the mixed-down analysis would split into two turns.
+        const callerParts = PARTS.filter((p) => p[2] === CALLER).map(([s, e]): [number, number, number] => [s, e, 0.1]);
+        const agentParts: [number, number, number][] = [[0.5, 2.5, 0.1], [7.0, 8.0, 0.1], [8.9, 10.0, 0.1], [13.9, 16.0, 0.1], [20.6, 22.0, 0.1]];
+        const left = synth(23, callerParts);
+        const right = synth(23, agentParts);
+        const inter = new Int16Array(left.length * 2);
+        for (let i = 0; i < left.length; i++) {
+            inter[2 * i] = left[i] ?? 0;
+            inter[2 * i + 1] = right[i] ?? 0;
+        }
+        const buf = wav(inter, 1, 16);
+        // Re-label the mono encoding of interleaved samples as stereo.
+        buf.writeUInt16LE(2, 22);
+        buf.writeUInt32LE(RATE * 4, 28);
+        buf.writeUInt16LE(4, 32);
+
+        const callerAudio = parseAnyWav(buf, 's.wav', 0);
+        const agentAudio = parseAnyWav(buf, 's.wav', 1);
+        expect(callerAudio.samples.length).toBe(left.length);
+        expect(() => parseAnyWav(buf, 's.wav', 2)).toThrow(/channel 3/);
+
+        const a = analyzeChannels(findSegments(callerAudio).segments, findSegments(agentAudio).segments, { expectQuestions: 3 });
+        expect(a.turns.map((t) => t.role)).toEqual(['agent', 'caller', 'agent', 'caller', 'agent', 'caller', 'agent']);
+        const answers = a.pauses.filter((p) => p.kind === 'answer').map((p) => p.durationMs);
+        for (const [i, expected] of [1800, 1400, 2400].entries()) expect(Math.abs((answers[i] ?? 0) - expected)).toBeLessThanOrEqual(40);
+        expect(a.answerClean.n).toBe(3);
+        expect(a.warnings).toEqual([]);
+    });
+
+    it('stereo: overlap, a short echo-like turn and swapped channels are flagged', () => {
+        const caller: Segment[] = [{ start: 0, end: 1.5, levelDbfs: -30 }, { start: 5, end: 5.2, levelDbfs: -40 }];
+        const agent: Segment[] = [{ start: 1.3, end: 4, levelDbfs: -20 }, { start: 7, end: 9, levelDbfs: -20 }];
+        const a = analyzeChannels(caller, agent, { expectQuestions: 3 });
+        const doubts = a.pauses.flatMap((p) => p.doubts).join(' ');
+        expect(doubts).toMatch(/sovrapposizione/);
+        expect(doubts).toMatch(/corto \(200 ms\)/);
+        expect(a.warnings.join(' ')).toMatch(/invertiti/);
+        expect(a.warnings.join(' ')).toMatch(/attese 3 domande, trovati 2/);
     });
 });
