@@ -8,6 +8,7 @@ import { parseConfig } from '../src/config.ts';
 import type { CascadeConfig } from '../src/config.ts';
 import { CascadeEngine } from '../src/engine/cascade/cascade-engine.ts';
 import { ToolCallAccumulator, mapSttEvent, mapTtsEvent } from '../src/engine/cascade/mistral-adapters.ts';
+import { firstSentenceLength } from '../src/engine/cascade/text.ts';
 import type { ChatMessage, LlmClient, LlmDelta, SttEvent, SttStream, ToolSpec, TtsEvent, TtsStream } from '../src/engine/cascade/ports.ts';
 import { SpeechOutput } from '../src/engine/cascade/speech-output.ts';
 import type { EngineCall } from '../src/engine/voice-engine.ts';
@@ -745,6 +746,122 @@ describe('CascadeEngine', () => {
     });
 });
 
+describe('CascadeEngine speculative synthesis (cascade.speculativeTts)', () => {
+    const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+    const speculative = (): CascadeConfig => cascadeConfig({ speculativeTts: true });
+
+    it('is off by default: nothing is synthesized before the turn is confirmed', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Dalle 9.' }]]);
+        const t = setup({ llm });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Quali orari?' }, { kind: 'eager_end' });
+        await waitFor(() => llm.requests.length === 1);
+        await sleep(40);
+        expect(t.tts().texts).toEqual([]);
+        say(t.stt, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 1);
+        expect(t.recorder.ofType('cascade_turn')[0]).toMatchObject({ speculativeTts: false, audioReadyBeforeConfirm: false, specTtsSavedMs: 0, audioReleasedAt: null });
+        t.hangup.abort();
+        await t.done;
+        expect(t.recorder.ofType('call_usage')[0]).toMatchObject({ specTtsGenerations: 0, specTtsDiscarded: 0, ttsCharsDiscarded: 0, ttsReopened: 0 });
+    });
+
+    it('holds the audio synthesized on the eager end and plays it as soon as the turn is confirmed', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Dalle 9. ' }, { kind: 'text', text: 'Fino alle 18.' }]]);
+        const t = setup({ llm, cascade: speculative() });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Quali orari?' }, { kind: 'eager_end' });
+        await waitFor(() => t.tts().generations.length === 1); // synthesized and closed before the turn end
+        await sleep(30);
+        expect(t.sink.loudWrites).toBe(0); // ...but not played
+        say(t.stt, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.sink.loudWrites > 0 && t.recorder.ofType('cascade_turn').length === 1);
+        const turn = t.recorder.ofType('cascade_turn')[0];
+        expect(turn).toMatchObject({ turn: 1, speculativeTts: true, audioReadyBeforeConfirm: true, specTtsDiscarded: 0, ttsReopened: 0, firstSentenceChars: 8, cancelled: false });
+        expect(turn?.ttsStartAt).toBeLessThan(turn?.turnEndAt ?? 0);
+        expect(turn?.audioReleasedAt).toBeGreaterThanOrEqual(turn?.turnEndAt ?? Infinity);
+        expect(turn?.specTtsSavedMs).toBeGreaterThan(0);
+        expect(t.ttsConnections).toHaveLength(1);
+        t.hangup.abort();
+        await t.done;
+        expect(t.recorder.ofType('call_usage')[0]).toMatchObject({ specTtsGenerations: 1, specTtsDiscarded: 0, ttsCharsDiscarded: 0, ttsReopened: 0, ttsChars: 22 });
+    });
+
+    it('discards the audio with the answer on turn.resume and reopens the connection of a generation in progress', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Prima.' }], [{ kind: 'text', text: 'Seconda.' }]], 30);
+        const t = setup({ llm, cascade: speculative(), holdDone: true });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Quali orari' }, { kind: 'eager_end' });
+        await waitFor(() => t.tts().texts.length === 1); // speculative synthesis on the first connection
+        const first = t.tts();
+        say(t.stt, { kind: 'resume' }, { kind: 'text', text: ' il sabato?' }, { kind: 'eager_end' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.ttsConnections.length === 2);
+        expect(first.closed).toBe(true);
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 1);
+        expect(t.tts().generations).toEqual(['Seconda.']);
+        expect(t.recorder.ofType('cascade_turn')[0]).toMatchObject({ speculativeDiscarded: 1, specDiscardedResume: 1, specTtsDiscarded: 1, ttsReopened: 1, speculativeTts: false }); // confirmed before its first word
+        t.hangup.abort();
+        await t.done;
+        expect(t.recorder.ofType('call_usage')[0]).toMatchObject({ specTtsGenerations: 1, specTtsDiscarded: 1, ttsCharsDiscarded: 6, ttsReopened: 1, ttsChars: 14 });
+    });
+
+    it('answers the longer text when words change after the eager end; a finished generation needs no new connection', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Prima.' }], [{ kind: 'text', text: 'Giusta.' }]]);
+        const t = setup({ llm, cascade: speculative() });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Orari' }, { kind: 'eager_end' });
+        await waitFor(() => t.tts().generations.length === 1);
+        await sleep(20); // its `done` has arrived
+        say(t.stt, { kind: 'text', text: ' di Cremona?' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 1 && t.sink.loudWrites > 0);
+        expect(t.ttsConnections).toHaveLength(1);
+        expect(t.tts().generations).toEqual(['Prima.', 'Giusta.']);
+        expect(llm.requests[1]?.at(-1)).toEqual({ role: 'user', content: 'Orari di Cremona?' });
+        expect(t.recorder.ofType('cascade_turn')[0]).toMatchObject({ specDiscardedText: 1, specTtsDiscarded: 1, ttsReopened: 0, agentChars: 7 });
+        // Only the right answer is in the history.
+        t.hangup.abort();
+        await t.done;
+        expect(t.recorder.ofType('call_usage')[0]).toMatchObject({ specTtsDiscarded: 1, ttsCharsDiscarded: 6 });
+    });
+
+    it('never plays held audio when the caller goes on talking, then answers the whole turn', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Prima.' }], [{ kind: 'text', text: 'Seconda.' }], [{ kind: 'text', text: 'Terza.' }]]);
+        const t = setup({ llm, cascade: speculative() });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Quali orari' }, { kind: 'eager_end' });
+        await waitFor(() => t.tts().generations.length === 1);
+        await sleep(20);
+        say(t.stt, { kind: 'resume' });
+        await sleep(60);
+        expect(t.sink.loudWrites).toBe(0);
+        say(t.stt, { kind: 'text', text: ' il sabato?' }, { kind: 'eager_end' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 1 && t.sink.loudWrites > 0);
+        expect(llm.requests).toHaveLength(2);
+        expect(t.tts().generations).toEqual(['Prima.', 'Seconda.']);
+        expect(t.recorder.ofType('cascade_turn')[0]).toMatchObject({ specDiscardedResume: 1, specTtsDiscarded: 1, ttsReopened: 0 });
+        // The next turn works as usual on the same connection.
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Grazie.' }, { kind: 'eager_end' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 2);
+        expect(t.tts().generations.at(-1)).toBe('Terza.');
+        t.hangup.abort();
+        await t.done;
+    });
+
+    it('runs functions only after the confirmation even when the text before them was synthesized', async () => {
+        const llm = new FakeLlm([
+            [{ kind: 'text', text: 'Controllo. ' }, { kind: 'tool_calls', calls: [{ id: 'c1', name: 'cerca_informazioni_filiale', arguments: '{}' }] }],
+            [{ kind: 'text', text: 'Dalle 9.' }],
+        ]);
+        const t = setup({ llm, cascade: cascadeConfig({ speculativeTts: true, fakeTool: { enabled: true, delayMs: 0 } }) });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Orari?' }, { kind: 'eager_end' });
+        await waitFor(() => t.tts().texts.length === 1);
+        await sleep(40);
+        expect(llm.requests).toHaveLength(1); // the tool has not run
+        say(t.stt, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 1);
+        expect(llm.requests).toHaveLength(2);
+        expect(t.tts().generations).toEqual(['Controllo. Dalle 9.']);
+        expect(t.recorder.ofType('cascade_turn')[0]).toMatchObject({ toolCalls: 1, speculativeTts: true });
+        t.hangup.abort();
+        await t.done;
+    });
+});
+
 describe('config', () => {
     it('defaults to the managed engine and fills the cascade defaults', () => {
         const config = parseConfig({
@@ -758,5 +875,22 @@ describe('config', () => {
         expect(config.cascade).toMatchObject({ endCall: { enabled: true, name: 'termina_chiamata' }, idle: { promptAfterMs: 10000, hangupAfterMs: 10000 }, llm: { timeZone: 'Europe/Rome' } });
         expect(() => cascadeConfig({ llm: { timeZone: 'Marte/Base' } })).toThrow();
         expect(TCX_FRAME_SAMPLES * (config.cascade.stt.sampleRate / 8000)).toBe(320);
+    });
+});
+
+describe('firstSentenceLength', () => {
+    it('counts up to the first sentence end, or the whole text', () => {
+        expect(firstSentenceLength('Dalle 9. Fino alle 18.')).toBe(8);
+        expect(firstSentenceLength('  Certo! Ecco')).toBe(6);
+        expect(firstSentenceLength('Alle 9.30 apriamo')).toBe(17);
+        expect(firstSentenceLength('Nessun punto ')).toBe(12);
+        expect(firstSentenceLength('')).toBe(0);
+    });
+});
+
+describe('cascade.speculativeTts', () => {
+    it('is off by default', () => {
+        const config = parseConfig({ pbxBase: 'https://pbx.example.com', agent: { appId: 'aiagent' }, engine: 'cascade', mistral: { instructions: 'x', tts: { voiceId: 'v' } } });
+        expect(config.cascade.speculativeTts).toBe(false);
     });
 });

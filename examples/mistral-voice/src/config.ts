@@ -50,6 +50,14 @@ const cascadeSchema = z.object({
     }).prefault({}),
     /** eager_end: start the LLM on the eager end (speech waits for the confirmed end); end: wait for the end. */
     startOn: z.enum(['eager_end', 'end']).default('eager_end'),
+    /**
+     * Speculative synthesis (with startOn eager_end): an answer started on the eager end is
+     * also synthesized before the turn is confirmed. Its audio is held and played as soon as
+     * the turn is confirmed; if the answer is discarded, so is its audio (a generation in
+     * progress cannot be cancelled: the speech connection is reopened). Functions still run
+     * only after the confirmation. Off by default: it costs the characters of discarded answers.
+     */
+    speculativeTts: z.boolean().default(false),
     /** After `turn.end`, wait this long for transcript words that lag the turn events. */
     endSettleMs: z.number().int().min(0).default(150),
     llm: z.object({

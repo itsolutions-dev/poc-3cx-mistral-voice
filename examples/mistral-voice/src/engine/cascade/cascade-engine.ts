@@ -6,7 +6,7 @@ import type { CallUsageEvent, CascadeBargeInEvent, CascadeTurnEvent } from '../.
 import { callerHangup, recordCallError, round2 } from '../voice-engine.ts';
 import type { EngineCall, VoiceEngine } from '../voice-engine.ts';
 import { SpeechOutput } from './speech-output.ts';
-import { countWords, sameWords } from './text.ts';
+import { countWords, firstSentenceLength, sameWords } from './text.ts';
 import type { ChatMessage, LlmClient, LlmToolCall, SttConnector, SttStream, ToolSpec, TtsConnector, TtsStream } from './ports.ts';
 
 export interface CascadeSettings {
@@ -101,6 +101,12 @@ interface Reply {
     recorded: boolean;
     /** Hang up once this reply has been played (end reason), unless it is interrupted. */
     hangupAfter: string | null;
+    /** Synthesized before the turn was confirmed (cascade.speculativeTts). */
+    specTts: boolean;
+    /** Speculative audio received before the confirmation, played at the confirmation. */
+    heldAudio: Int16Array[];
+    /** Its speech generation was closed before the confirmation. */
+    flushed: boolean;
     metrics: {
         startedOn: 'eager_end' | 'end';
         eagerEndAt: number | null;
@@ -114,6 +120,10 @@ interface Reply {
         specDiscardedText: number;
         toolCalls: number;
         toolMs: number;
+        confirmedAt: number | null;
+        audioReleasedAt: number | null;
+        specTtsDiscarded: number;
+        ttsReopened: number;
     };
 }
 
@@ -173,8 +183,15 @@ class CascadeCall {
     private active: Reply | null = null;
     /** Speculative reply started on the eager end, not yet confirmed. */
     private speculative: Reply | null = null;
+    /** Unconfirmed reply whose speech is being generated on the connection (its audio is held). */
+    private specTtsReply: Reply | null = null;
+    /** Since the last confirmed caller turn: speculative syntheses discarded, connections reopened. */
+    private readonly turnTts = { specDiscarded: 0, reopened: 0 };
     private sttDone: { resolve: () => void; promise: Promise<void> };
-    private readonly usage = { sttBytes: 0, sttAudioSeconds: null as number | null, llmRequests: 0, promptTokens: 0, completionTokens: 0, ttsChars: 0, ttsSamples: 0 };
+    private readonly usage = {
+        sttBytes: 0, sttAudioSeconds: null as number | null, llmRequests: 0, promptTokens: 0, completionTokens: 0, ttsChars: 0, ttsSamples: 0,
+        ttsCharsDiscarded: 0, specTtsGenerations: 0, specTtsDiscarded: 0, ttsReopened: 0,
+    };
 
     constructor(call: EngineCall, deps: CascadeEngineDeps) {
         this.call = call;
@@ -449,6 +466,8 @@ class CascadeCall {
         reply.metrics.speculativeDiscarded = this.discarded.resume + this.discarded.text + this.discarded.other;
         reply.metrics.specDiscardedResume = this.discarded.resume;
         reply.metrics.specDiscardedText = this.discarded.text;
+        reply.metrics.specTtsDiscarded = this.turnTts.specDiscarded;
+        reply.metrics.ttsReopened = this.turnTts.reopened;
         this.resetDiscarded();
         this.commitUser(text);
         this.confirmReply(reply);
@@ -483,6 +502,9 @@ class CascadeCall {
             cancelled: false,
             recorded: false,
             hangupAfter: null,
+            specTts: false,
+            heldAudio: [],
+            flushed: false,
             metrics: {
                 startedOn: speculative ? 'eager_end' : 'end',
                 eagerEndAt: null,
@@ -496,6 +518,10 @@ class CascadeCall {
                 specDiscardedText: 0,
                 toolCalls: 0,
                 toolMs: 0,
+                confirmedAt: null,
+                audioReleasedAt: null,
+                specTtsDiscarded: 0,
+                ttsReopened: 0,
             },
         };
         if (fixedText !== null) {
@@ -531,7 +557,9 @@ class CascadeCall {
         reply.turn = ++this.turn;
         this.becomeActive(reply);
         reply.confirmed = true;
+        reply.metrics.confirmedAt = this.call.clock.now();
         reply.confirm();
+        if (reply.specTts) this.releaseSpecAudio(reply);
         const held = reply.held.join('');
         reply.held = [];
         if (held !== '') void this.speak(reply, held);
@@ -589,6 +617,11 @@ class CascadeCall {
         }
         reply.llmDone = true;
         if (reply.confirmed) this.finishGeneration(reply);
+        else if (this.specTtsReply === reply) {
+            // Close the speculative generation now: its audio is complete before the confirmation.
+            reply.flushed = true;
+            void this.flushSpeech(reply);
+        }
     }
 
     private buildMessages(reply: Reply): ChatMessage[] {
@@ -611,10 +644,72 @@ class CascadeCall {
     private emitText(reply: Reply, text: string): void {
         reply.agentText += text;
         if (!reply.confirmed) {
+            if (this.canSynthesizeEarly(reply)) {
+                if (!reply.specTts) {
+                    reply.specTts = true;
+                    this.specTtsReply = reply;
+                    this.usage.specTtsGenerations++;
+                }
+                void this.speak(reply, text);
+                return;
+            }
             reply.held.push(text);
             return;
         }
         void this.speak(reply, text);
+    }
+
+    /**
+     * cascade.speculativeTts: an unconfirmed reply may use the speech connection when no other
+     * generation is on it. A reply that started holding its text keeps holding it.
+     */
+    private canSynthesizeEarly(reply: Reply): boolean {
+        if (!this.cfg.speculativeTts || !reply.speculative || reply.cancelled) return false;
+        if (this.specTtsReply === reply) return true;
+        if (this.specTtsReply !== null || reply.held.length > 0 || this.hold !== null) return false;
+        const active = this.active;
+        return active === null || active.cancelled || active.ttsDone;
+    }
+
+    /** The turn is confirmed: the speculative audio already received is played now. */
+    private releaseSpecAudio(reply: Reply): void {
+        if (this.specTtsReply === reply) this.specTtsReply = null;
+        if (reply.heldAudio.length > 0) {
+            for (const samples of reply.heldAudio) this.output.enqueue(samples);
+            reply.heldAudio = [];
+            reply.metrics.audioReleasedAt = this.call.clock.now();
+            this.call.audio.unmute();
+        }
+        if (reply.ttsDone) this.output.endUtterance();
+    }
+
+    /** A discarded reply had speech generated: drop its audio; reopen the connection if still generating. */
+    private dropSpecTts(reply: Reply): void {
+        this.usage.specTtsDiscarded++;
+        this.turnTts.specDiscarded++;
+        this.usage.ttsCharsDiscarded += reply.spokenChars;
+        reply.heldAudio = [];
+        if (this.specTtsReply !== reply) return;
+        this.specTtsReply = null;
+        if (reply.ttsStarted && !reply.ttsDone) this.replaceTts();
+    }
+
+    /**
+     * The connection is replaced while an unconfirmed reply was generating on it (not expected:
+     * the reply only uses an idle connection). Its text goes back to the held text, spoken at
+     * the confirmation as without speculative synthesis.
+     */
+    private abandonSpecTts(reply: Reply): void {
+        this.usage.ttsCharsDiscarded += reply.spokenChars;
+        reply.specTts = false;
+        reply.held = reply.agentText === '' ? [] : [reply.agentText];
+        reply.heldAudio = [];
+        reply.spokenChars = 0;
+        reply.ttsStarted = false;
+        reply.ttsDone = false;
+        reply.flushed = false;
+        reply.metrics.ttsStartAt = null;
+        reply.metrics.ttsFirstAudioAt = null;
     }
 
     private async speak(reply: Reply, text: string): Promise<void> {
@@ -640,6 +735,11 @@ class CascadeCall {
             this.history.push(...reply.messages);
             if (reply.agentText.trim() !== '') this.history.push({ role: 'assistant', content: reply.agentText });
             this.trimHistory();
+        }
+        if (reply.flushed) {
+            // Speculative generation already closed: its `done` may have come before the confirmation.
+            if (reply.ttsDone) this.recordTurn(reply);
+            return;
         }
         // ttsStarted is set asynchronously: text emitted just now is not counted yet.
         if (!reply.ttsStarted && reply.agentText === '') {
@@ -672,6 +772,20 @@ class CascadeCall {
             for await (const event of tts.events()) {
                 if (tts !== this.tts) return; // replaced after a cancelled reply
                 const reply = this.active;
+                // A speculative generation on the connection: its audio is held until the confirmation.
+                const spec = this.specTtsReply;
+                if (spec !== null && event.kind !== 'error') {
+                    if (event.kind === 'audio') {
+                        const samples = this.carry.push(event.pcm);
+                        this.usage.ttsSamples += samples.length;
+                        if (spec.metrics.ttsFirstAudioAt === null) spec.metrics.ttsFirstAudioAt = this.call.clock.now();
+                        spec.heldAudio.push(samples);
+                    } else {
+                        this.carry.reset();
+                        spec.ttsDone = true;
+                    }
+                    continue;
+                }
                 if (event.kind === 'audio') {
                     const samples = this.carry.push(event.pcm);
                     this.usage.ttsSamples += samples.length;
@@ -710,6 +824,13 @@ class CascadeCall {
         const old = this.tts;
         this.tts = null;
         this.carry.reset();
+        this.usage.ttsReopened++;
+        this.turnTts.reopened++;
+        const spec = this.specTtsReply;
+        if (spec !== null) {
+            this.specTtsReply = null;
+            if (!spec.cancelled) this.abandonSpecTts(spec);
+        }
         if (old !== null) void old.close().catch(() => undefined);
         if (this.ending) return;
         this.ttsReady = this.deps.tts().then(
@@ -777,12 +898,15 @@ class CascadeCall {
         reply.cancelled = true;
         reply.abort.abort();
         this.discarded[reason]++;
+        if (reply.specTts) this.dropSpecTts(reply);
     }
 
     private resetDiscarded(): void {
         this.discarded.resume = 0;
         this.discarded.text = 0;
         this.discarded.other = 0;
+        this.turnTts.specDiscarded = 0;
+        this.turnTts.reopened = 0;
     }
 
     /** A caller who heard the reply must say `minWords`; one who did not is taking a new turn with any word. */
@@ -969,6 +1093,13 @@ class CascadeCall {
             cancelled: reply.cancelled,
             userChars: reply.userText.length,
             agentChars: reply.agentText.length,
+            firstSentenceChars: firstSentenceLength(reply.agentText),
+            speculativeTts: reply.specTts,
+            audioReadyBeforeConfirm: reply.specTts && m.ttsFirstAudioAt !== null && m.confirmedAt !== null && m.ttsFirstAudioAt <= m.confirmedAt,
+            audioReleasedAt: m.audioReleasedAt,
+            specTtsSavedMs: round2(specTtsSaved(reply)),
+            specTtsDiscarded: m.specTtsDiscarded,
+            ttsReopened: m.ttsReopened,
         };
         this.call.recorder.record(event);
     }
@@ -983,6 +1114,10 @@ class CascadeCall {
             if (reply !== null && !reply.cancelled) {
                 reply.cancelled = true;
                 reply.abort.abort();
+                if (reply.specTts && !reply.confirmed) {
+                    this.usage.specTtsDiscarded++;
+                    this.usage.ttsCharsDiscarded += reply.spokenChars;
+                }
                 if (reply.confirmed && !this.isReplyFinished(reply)) this.recordTurn(reply);
             }
         }
@@ -1016,6 +1151,10 @@ class CascadeCall {
             llmPromptTokens: u.promptTokens,
             llmCompletionTokens: u.completionTokens,
             ttsChars: u.ttsChars,
+            ttsCharsDiscarded: u.ttsCharsDiscarded,
+            specTtsGenerations: u.specTtsGenerations,
+            specTtsDiscarded: u.specTtsDiscarded,
+            ttsReopened: u.ttsReopened,
             ttsAudioMs: round2(ttsAudioMs),
         };
         if (u.sttAudioSeconds !== null) event.sttUsageAudioSeconds = u.sttAudioSeconds;
@@ -1030,6 +1169,16 @@ class CascadeCall {
         }
         this.call.recorder.record(event);
     }
+}
+
+/**
+ * Gain of speculative synthesis on the first audio: without it, synthesis would have started
+ * at the confirmation and taken the same time to the first audio. 0 if it did not start earlier.
+ */
+function specTtsSaved(reply: Reply): number {
+    const m = reply.metrics;
+    if (!reply.specTts || m.ttsStartAt === null || m.confirmedAt === null || m.ttsFirstAudioAt === null) return 0;
+    return Math.max(0, Math.min(m.confirmedAt - m.ttsStartAt, m.ttsFirstAudioAt - m.ttsStartAt));
 }
 
 function round6(v: number): number {

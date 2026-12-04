@@ -58,6 +58,14 @@ Caller ── 3CX ── bridge ─┬─ realtime transcription (WebSocket, 16 
 - Turn taking uses Voxtral's turn events. On `turn.eager_end` the LLM starts on the text so far
   (speculative); nothing is spoken until `turn.end` (+ `endSettleMs`). A `turn.resume`, or words
   that change the text, discard the speculative answer and start a new one.
+- `cascade.speculativeTts` (off by default): the speculative answer is also synthesized before
+  `turn.end`, on the speech connection when no other generation is on it. Its audio is held and
+  played as soon as the turn is confirmed; a discarded answer drops its audio, and a generation still
+  in progress cannot be cancelled, so the speech connection is reopened in the background. Functions
+  still run only after `turn.end`. `cascade_turn` reports `audioReadyBeforeConfirm`, `specTtsSavedMs`,
+  `specTtsDiscarded`, `ttsReopened`; `call_usage` reports `ttsCharsDiscarded` (the extra cost).
+  It saves time only when the model's first word comes before `turn.end`: on the phone calls of
+  2026-12-04 that was 5 turns out of 29 (`docs/poc-0b-addendum-2.md`).
 - Speech is paced at one 20 ms frame every 20 ms, like the session mixer: synthesis is faster than
   real time, and writing it in bursts would overflow the 3CX buffer cap.
 - Barge-in: Voxtral's `turn.start`, or the bridge's own VAD (`bridge.localBargeInMuteMs` > 0), while
@@ -224,6 +232,10 @@ yarn probe --engine cascade --interval 300 --duration 86400
 ```bash
 # Where the bot-side latency goes: outbound path, agent, return path (agent and bot JSONL in one directory)
 yarn analyze-path [--run <runId>] [--csv ./results]
+# Where the agent-side latency goes, per cascade turn: VAD end -> eager end -> turn end -> first word
+# -> first audio -> first frame to 3CX; calls by callId prefix or by bot run
+yarn analyze-turns --call agent-1163,agent-1144 [--each] [--turns]
+yarn analyze-turns --run <runId>[,<runId>]
 # Latency perceived on a real phone: pauses between turns in a call recording (WAV, any rate)
 yarn analyze-recording recording.wav --expect 10
 ```

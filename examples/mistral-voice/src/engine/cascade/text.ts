@@ -18,3 +18,13 @@ export function sameWords(a: string, b: string): boolean {
     const y = words(b);
     return x.length === y.length && x.every((w, i) => w === y[i]);
 }
+
+/**
+ * Characters up to the end of the first sentence (., !, ? or … followed by a space or
+ * the end), or the whole text: what speech synthesis needs before its first audio.
+ */
+export function firstSentenceLength(text: string): number {
+    const trimmed = text.trimStart();
+    const m = /[.!?…](?=\s|$)/u.exec(trimmed);
+    return m === null ? trimmed.trimEnd().length : m.index + 1;
+}
