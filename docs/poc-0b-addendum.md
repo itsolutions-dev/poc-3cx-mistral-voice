@@ -139,7 +139,7 @@ Dopo la modifica di `phoneStyle` (§ 6), la stessa telefonata a riposo con la ca
 | --- | --- | --- | --- | --- | --- | --- |
 | **D**: 1168 ↔ `agent-1169` | cascata, nuovo `phoneStyle` | nessuno | 10 | 2160 / 3080 | 1831 / 2752 | 331 (271–709; un caso a −927, abbinamento dubbio) |
 
-Rispetto alla B le risposte sono più corte del 13% in caratteri (1885 contro 2171, da `cascade_turn.agentChars`) [M]. La latenza è più bassa di circa 0,7 s di mediana, ma è una sola telefonata per parte, e la latenza al primo audio non dipende dalla lunghezza della risposta: la differenza va attribuita alla variabilità fra telefonate, non alla modifica [D].
+All'ascolto dell'utente l'agente è più discreto, come il managed: non offre più altro aiuto a ogni risposta. Rispetto alla B le risposte sono più corte del 13% in caratteri (1885 contro 2171, da `cascade_turn.agentChars`) [M]. La latenza è più bassa di circa 0,7 s di mediana, ma è una sola telefonata per parte, e la latenza al primo audio non dipende dalla lunghezza della risposta: la differenza va attribuita alla variabilità fra telefonate, non alla modifica [D].
 
 Tutti i valori in ms [M].
 - **Registrazione 3CX:** fine della domanda → inizio della risposta, misurata da `yarn analyze-recording --channels caller,agent`.
