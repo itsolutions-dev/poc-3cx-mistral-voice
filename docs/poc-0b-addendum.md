@@ -103,7 +103,12 @@ Lettura:
 ### 3.1 Metodo
 
 - **Registrazione acustica:** chiamata da un cellulare in vivavoce al numero dell'agente; un secondo dispositivo registra la stanza.
-- **Registrazione della chiamata fatta da 3CX: non disponibile.** Nella documentazione ufficiale la registrazione automatica è un'impostazione dell'utente (Users → utente → Options → Call Recordings → Record Calls) [M, rights-recordings, 10 novembre 2026]. L'applicazione Call Control è invece un route point creato in Integrations → API, e né la guida né la specifica degli endpoint prevedono una registrazione o un'azione per avviarla [M, call-control-api, 10 settembre 2026; call-control-api-endpoints, 19 marzo 2025]. Una chiamata dal cellulare al route point non passa da nessun utente, quindi non viene registrata [D].
+- **Registrazione della chiamata fatta da 3CX: solo se chi chiama è un utente 3CX.**
+  - Nella documentazione ufficiale la registrazione automatica è un'impostazione dell'utente: Users → utente → Options → Call Recordings → Record Calls [M, rights-recordings, 10 novembre 2026].
+  - L'applicazione Call Control è un route point (Integrations → API), e né la guida né la specifica degli endpoint prevedono una registrazione [M, call-control-api; call-control-api-endpoints].
+  - Una chiamata da un cellulare al route point quindi non viene registrata [D]. Una chiamata da un interno 3CX con la registrazione attiva sì: è il caso delle prove del 4 dicembre, dall'interno 512.
+  - Il file è stereo, con il chiamante a sinistra e l'agente a destra [M]. `yarn analyze-recording --channels caller,agent` legge i ruoli dai canali invece di supporre l'alternanza. Nel canale del chiamante entra un'eco debole dell'agente, fra −44 e −59 dBFS, contro −33…−41 dBFS della voce: per questo si usano `--caller-threshold=-45 --min-speech 300`.
+  - La registrazione è fatta in 3CX: esclude la tratta fra il telefono del chiamante e il PBX.
 - **Analisi:** `yarn analyze-recording` trova i segmenti di parlato con il VAD a energia esistente (soglia automatica = rumore di fondo + 15 dB). Le pause sotto 700 ms restano dentro un turno. Assumendo che i turni si alternino a partire dal benvenuto dell'agente, misura le pause chiamante → agente. Segnala i casi dubbi:
   - turni corti;
   - un turno con il volume dell'altra parte;
