@@ -64,8 +64,9 @@ Un ritardo minimo negativo indica che il primo frame era già in ritardo, oppure
 | `27faccd1` | server | 5 | 82 / 91 | 1607 / 1985 | 870 / 1205 | 2454 / 2985 | 701 / 1533 |
 | `4aea3868` | PC | 1 | 375 / 518 | 1526 / 2088 | 646 / 884 | 2403 / 3151 | 562 / 1018 |
 | `a874d8f9` | PC | 5 | 231 / 415 | 1651 / 2150 | 1217 / 1610 | 2955 / 3586 | 1019 / 1902 |
+| `6874f95b` | server | 5 | 65 / 100 | 1527 / 1870 | 927 / 1175 | 2480 / 2896 | 923 / 1463 |
 
-Tutti i valori in ms [M], 4 dicembre 2026, agente sul server Linux con motore a cascata su `eu`. L'andata è quella dalla fine del parlato del prompt. Il ritardo in ricezione è il peggiore fra le chiamate del run. Turni abbinati per `callid`: 10/10, 43/43, 9/9, 48/48. Tutti i run sono finiti con `outcome: completed` e nessuna chiamata rimasta aperta.
+Tutti i valori in ms [M], 4 dicembre 2026, agente sul server Linux con motore a cascata su `eu`. L'andata è quella dalla fine del parlato del prompt. Il ritardo in ricezione è il peggiore fra le chiamate del run. Turni abbinati per `callid`: 10/10, 43/43, 9/9, 48/48, 46/46. Il run `6874f95b` è la verifica della causa, descritta più sotto. Tutti i run sono finiti con `outcome: completed` e nessuna chiamata rimasta aperta.
 
 Lettura:
 - **Il lato agente non cambia** fra 1 e 5 chiamate, né spostando il bot: 1,5–1,65 s di mediana [M].
@@ -76,12 +77,20 @@ Lettura:
   - l'agente non è sovraccarico: ritardo dell'event loop sotto 30 ms in agente e bot, CPU sotto il 40%;
   - 3 chiamate su 5 non hanno sentito il benvenuto;
   - sulle due chiamate il cui primo frame è arrivato regolare, il ritardo in più coincide col ritardo in ricezione del bot (686 contro 698 ms, 530 contro 516 ms) [M].
-- **Ipotesi da verificare** [D]: un accumulo all'avvio dello stream di invio dell'agente, oppure un buffer di 3CX sulla tratta di ricezione. Indizi:
-  - l'agente apre lo stream di invio a inizio chiamata, mentre si avviano anche le altre;
-  - l'SDK lo considera aperto prima che la connessione HTTP sia su, e intanto accoda frame da 20 ms, silenzio compreso;
-  - il bot apre il suo stream di invio solo alla prima domanda, e l'andata non ha il problema.
+- **Verifica della causa:** run `6874f95b`, 5 chiamate, bot sul server, con due misure in più:
+  - `agent_tx_stream`, nuovo evento dell'agente: l'audio in coda dentro il processo, cioè nella PassThrough dell'SDK, nella richiesta HTTP e nel socket, ogni 100 ms per 15 s, poi ogni secondo;
+  - `ss` sull'host ogni 100 ms per 40 s, poi ogni secondo: le code TCP del kernel verso 3CX.
 
-  Se l'ipotesi è giusta, anche i chiamanti veri avrebbero 0,5–1 s in più quando più chiamate iniziano ravvicinate.
+  Il ritardo si ripresenta uguale: ritorno 927 / 1175 ms, fisso per chiamata da 564 a 1172 ms [M]. Ma:
+  - **dentro l'agente l'audio non si accumula:** 0–60 ms in coda per tutta la chiamata. La POST parte 4–33 ms dopo la creazione del writer, in 4 casi su 5 su un socket già connesso (keep-alive); nel quinto la connessione TLS è pronta in 53 ms [M];
+  - **nel kernel dell'agente** c'è di solito un solo record TLS in volo (349 byte, 20 ms di audio), al massimo 1,9 kB, circa 100 ms per un attimo. 3CX conferma in circa un RTT, 22 ms [M]. L'audio dell'agente arriva quindi a 3CX in tempo;
+  - **nel kernel del bot** la coda in ricezione è vuota: il bot legge subito quello che 3CX manda [M];
+  - **il ritardo in più coincide con quello in ricezione del bot**, accumulato nelle raffiche dei primi secondi: 984/918, 749/708, 721/680, 380/371 ms in 4 chiamate su 5. La quinta non è confrontabile, perché il primo frame era già in ritardo [M]. Nel run precedente: 686/698 e 530/516 ms.
+  - **Ipotesi scartata:** che 3CX accodi l'audio inviato prima che la tratta verso il bot sia pronta. Lo scarto fra la creazione del writer e il primo frame del bot non segue il ritardo [M].
+
+  **Conclusione** [D, forte]: il ritardo si accumula dentro 3CX, sulla tratta da 3CX allo stream di ricezione del bot. Con più chiamate che partono insieme, 3CX nei primi secondi manda meno di 1 s di audio al secondo, a raffiche ogni secondo. Poi riprende il tempo reale senza recuperare e senza scartare. Non dipende dal nostro codice né dall'SDK.
+
+  Domanda aperta: un chiamante vero riceve l'audio da 3CX in RTP, non da questo stream. Il bot è anche il chiamante, mentre l'agente risponde, e lo stream di ricezione dell'agente non ha il problema (andata 65 ms). Non sappiamo se un telefono vero subisce lo stesso ritardo. Si verifica con la prova al telefono (§ 3) fatta **mentre girano 4 chiamate del bot**.
 - **Bot sul PC:** la divisione fra andata e ritorno dipende dalla differenza NTP fra PC e server, che non è misurata. La loro somma invece non ne dipende [D]:
   - 1 chiamata: circa 1020 ms contro 254 dal server [M];
   - una sola chiamata dal PC ha 138 buchi e 229 raffiche in ricezione: la rete fra il PC e 3CX aggiunge ritardo e irregolarità sue [M].
@@ -186,6 +195,7 @@ La proposta numerica arriverà con le misure.
 | `45dd39d` | `yarn analyze-recording`: pause fra i turni in una registrazione |
 | `92f11a8` | `yarn probe --engine cascade` e sezione 4b di `yarn report` |
 | `48ac9c0` | `yarn analyze-path --csv` crea la cartella di uscita |
+| `ef84341` | Agente: evento diagnostico `agent_tx_stream`, cioè l'audio in coda nella POST del writer di 3CX, osservata con `diagnostics_channel` senza toccare l'SDK né il percorso audio |
 
 Non toccati:
 - il motore managed;
