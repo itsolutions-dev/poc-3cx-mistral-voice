@@ -247,6 +247,8 @@ I numeri vanno confermati con più telefonate per motore: queste sono 9 risposte
 | `e9fa446` | `yarn analyze-recording --channels` e `--caller-threshold`: ruoli dai canali di una registrazione stereo di 3CX; cartella `recordings/` esclusa da git |
 | `ef84341` | Agente: evento diagnostico `agent_tx_stream`, cioè l'audio in coda nella POST del writer di 3CX, osservata con `diagnostics_channel` senza toccare l'SDK né il percorso audio |
 
+Dopo le misure, su richiesta dell'utente: lo stile della cascata (`cascade.llm.phoneStyle`, nuovo default in `config.ts`) chiede al modello di non chiudere ogni risposta offrendo altro aiuto. Nelle telefonate del 4 dicembre la cascata lo faceva, il managed no. Le risposte si accorciano: le misure fatte dopo questo commit non sono identiche a quelle di questo addendum, anche se la latenza al primo audio non dovrebbe cambiare [D].
+
 Non toccati:
 - il motore managed;
 - `AgentCallMeter`, il VAD e le soglie;
