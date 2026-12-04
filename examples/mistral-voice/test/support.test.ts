@@ -27,6 +27,15 @@ describe('config', () => {
         expect(cfg.bot).toBeUndefined();
     });
 
+    it('the cascade phone style asks not to offer more help after every reply', () => {
+        const cfg = parseConfig(minimalConfig);
+        expect(cfg.cascade.llm.phoneStyle).toMatch(/^Stai parlando al telefono: rispondi in frasi brevi/);
+        expect(cfg.cascade.llm.phoneStyle).toContain('Non chiudere le risposte chiedendo se puoi aiutare in altro');
+        // A config.yaml value still replaces the default.
+        const custom = parseConfig({ ...minimalConfig, cascade: { llm: { phoneStyle: 'Breve.' } } });
+        expect(custom.cascade.llm.phoneStyle).toBe('Breve.');
+    });
+
     it('accepts the global Mistral endpoint (EU has no /v1/audio/sessions route)', () => {
         const cfg = parseConfig({ ...minimalConfig, mistral: { ...minimalConfig.mistral, server: 'global' } });
         expect(cfg.mistral.server).toBe('global');
