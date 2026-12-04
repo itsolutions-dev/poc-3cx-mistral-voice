@@ -85,8 +85,9 @@ Caller ── 3CX ── bridge ─┬─ realtime transcription (WebSocket, 16 
   current date and time (`cascade.llm.timeZone`, Europe/Rome), rewritten at each request. `limits` says
   the agent cannot transfer the call or change voice or name: without it the model promised a female
   assistant and answered with the same voice (call of 2026-12-03); without the date it said it was 2023.
-  `phoneStyle` also asks the model not to end every reply with an offer of more help: on the calls of
-  2026-12-04 the cascade did, the managed engine did not.
+  `phoneStyle` also forbids offering more help after a reply (on the calls of 2026-12-04 the cascade
+  did, the managed engine did not); the model may ask once, when the caller thanks or says they are done.
+  A softer rule ("only if the caller seems to have finished") was still ignored on one call.
 - The agent hangs up. `cascade.endCall` gives the model a function (`termina_chiamata`) to call once
   the caller says goodbye; the call is dropped `afterSpeechMs` after the goodbye has been played
   (`call_ended.reason: agent_hangup`). A barge-in that cancels the goodbye keeps the call open.

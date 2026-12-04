@@ -66,13 +66,17 @@ const cascadeSchema = z.object({
         temperature: z.number().min(0).max(1.5).default(0.3),
         maxTokens: z.number().int().positive().default(300),
         /**
-         * Appended to mistral.instructions: the reply is spoken, not read. The second sentence stops
-         * the model from ending every reply with an offer of more help (heard on the calls of
-         * 2026-12-04; the managed engine, without these rules, did not do it).
+         * Appended to mistral.instructions: the reply is spoken, not read. The rest stops the model
+         * from ending every reply with an offer of more help (heard on the calls of 2026-12-04; the
+         * managed engine, without these rules, did not do it). "Only if the caller seems to have
+         * finished" was not enough: on call S1 of 2026-12-04 evening the model still offered help
+         * at every answer. The exception is now an explicit event (thanks, goodbye).
          */
         phoneStyle: z.string().default(
             'Stai parlando al telefono: rispondi in frasi brevi e in testo semplice, senza elenchi, markdown, emoji o abbreviazioni. '
-                + 'Non chiudere le risposte chiedendo se puoi aiutare in altro: chiedilo solo se il cliente sembra aver finito.',
+                + 'Rispondi solo a quello che il cliente chiede e fermati: non offrire altro aiuto e non chiedere se ha bisogno di altro '
+                + '(niente frasi come «se ha bisogno di altro chieda pure» o «posso aiutarla in altro?»), anche se lo hai fatto prima. '
+                + 'Puoi chiederlo una sola volta, quando il cliente ti ringrazia o dice di aver finito.',
         ),
         /**
          * Appended after phoneStyle: what the agent cannot do. Without it the model promised a

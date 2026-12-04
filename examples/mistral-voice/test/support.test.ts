@@ -30,7 +30,8 @@ describe('config', () => {
     it('the cascade phone style asks not to offer more help after every reply', () => {
         const cfg = parseConfig(minimalConfig);
         expect(cfg.cascade.llm.phoneStyle).toMatch(/^Stai parlando al telefono: rispondi in frasi brevi/);
-        expect(cfg.cascade.llm.phoneStyle).toContain('Non chiudere le risposte chiedendo se puoi aiutare in altro');
+        expect(cfg.cascade.llm.phoneStyle).toContain('non offrire altro aiuto e non chiedere se ha bisogno di altro');
+        expect(cfg.cascade.llm.phoneStyle).toContain('quando il cliente ti ringrazia o dice di aver finito');
         // A config.yaml value still replaces the default.
         const custom = parseConfig({ ...minimalConfig, cascade: { llm: { phoneStyle: 'Breve.' } } });
         expect(custom.cascade.llm.phoneStyle).toBe('Breve.');
