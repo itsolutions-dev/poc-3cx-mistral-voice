@@ -16,6 +16,7 @@
     "probe": "tsx src/probe/cli.ts",
     "bench": "tsx src/bench/cli.ts",
     "report": "tsx src/report/cli.ts",
+    "analyze-path": "tsx src/report/path-cli.ts",
     "preflight": "tsx src/preflight/cli.ts"
   },
   "dependencies": {

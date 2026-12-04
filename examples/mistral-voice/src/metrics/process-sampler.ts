@@ -13,6 +13,8 @@ export interface ProcessSamplerOptions {
     activeCalls: () => number;
     clock: Clock;
     recorder: MetricRecorder;
+    /** Wall clock (Date.now), injectable for tests. */
+    wallNow?: () => number;
 }
 
 /**
@@ -66,6 +68,7 @@ export class ProcessSampler {
             eldP99Ms: round2(this.histogram.percentile(99) / NS_PER_MS),
             eldMaxMs: round2(this.histogram.max / NS_PER_MS),
             activeCalls: this.opts.activeCalls(),
+            wallMinusClockMs: round2((this.opts.wallNow ?? Date.now)() - now),
         };
         this.histogram.reset();
         this.lastCpu = process.cpuUsage();

@@ -23,6 +23,12 @@ export interface ProcessSampleEvent {
     eldP99Ms: number;
     eldMaxMs: number;
     activeCalls: number;
+    /**
+     * Date.now() minus the process clock (since 2026-12-04). The clock is fixed to the wall
+     * clock when the process starts; this shows how far the two drifted since (NTP steps),
+     * so timestamps of two processes on the same host can be put on one reference.
+     */
+    wallMinusClockMs?: number;
 }
 
 export interface RunMarkerEvent {
