@@ -1,0 +1,288 @@
+# Fase 0b, addendum 2: affidabilità, dove va il tempo, sintesi speculativa
+
+Completa `docs/poc-0b-report.md` e `docs/poc-0b-addendum.md`. 4 dicembre 2026, branch `claude/phase-0b-cascade`, cartella `examples/mistral-voice`.
+Legenda: **[M]** misurato, **[D]** dedotto.
+
+> **Stato: bozza.**
+> - Fatti: § 2 (ripartizione del lato agente), § 3 (turno da 7,7 s), § 4.1 (sintesi speculativa: codice e test).
+> - In attesa:
+>   - § 1: la sonda di 24 ore finisce il 5 dicembre verso le 11:55 UTC;
+>   - § 4.3: i run del bot, che richiedono la conferma dell'utente;
+>   - § 5: le telefonate dell'utente.
+
+Decisioni già prese, non rimesse in discussione:
+- motore a cascata, server `eu`, configurazione da `config.yaml`;
+- ritardo di trascrizione 160 ms, attesa a fine turno 50 ms;
+- obiettivo del 4 dicembre, sulla registrazione 3CX:
+  - p50 ≤ 2,5 s e p95 ≤ 3,5 s;
+  - nessun ritardo fisso in più oltre 0,3 s;
+  - lato agente p50 ≤ 1,9 s.
+
+## In breve
+
+- **Dove vanno i 2,1–2,2 s del lato agente** (29 turni di telefonate vere, p50) [M]:
+  - 0,69 s dalla fine del parlato all'ultimo `eager_end`;
+  - 0,47 s da `eager_end` a `turn.end`;
+  - 0,29 s da `turn.end` alla prima parola del modello;
+  - 0,64 s dalla prima parola al primo audio della sintesi.
+- **Perché i turni del bot costano 0,5–0,6 s di meno** [M sui tempi, D sulle cause]:
+  - circa 0,37 s vengono da `turn.resume`. Voxtral annuncia la fine del turno, la ritira e la riannuncia in 25 turni su 29 delle telefonate, contro 4–13 su 10–46 del bot;
+  - il resto viene da modello e sintesi più lenti nel pomeriggio. Sono lenti allo stesso modo per il bot nello stesso momento: non dipende dalla telefonata.
+- **Turno da 7,7 s della telefonata B:** una sola richiesta al modello ha messo 6,1 s per la prima parola. È **Mistral** [D, forte]: trascrizione regolare, nessun errore, nessun nuovo tentativo dell'SDK. Su 993 turni registrati succede 2 volte (0,2%).
+- **Sintesi speculativa** [D, simulazione sui tempi registrati]:
+  - da sola non recupera quasi nulla: 0 ms di mediana, 14 ms di media. La prima parola del modello arriva dopo la conferma del turno in 24 turni su 29;
+  - diventa utile solo con un modello che dia la prima parola prima. Con 250 ms in meno di modello il lato agente scende da 2,11 a 1,86 s di mediana (sotto l'obiettivo di 1,9 s); senza sintesi speculativa scenderebbe solo a 2,02 s.
+- **Leva per i 0,4 s che mancano:** tempo alla prima parola del modello più basso, insieme alla sintesi speculativa (§ 2.5). Per la coda: una seconda richiesta al modello quando la prima non risponde entro 1,5 s.
+
+## 1. Sonda di 24 ore
+
+*In attesa: finisce il 5 dicembre verso le 11:55 UTC.* Dati parziali, dalle 11:55 alle 16:37 UTC del 4 dicembre: 57 giri su 57 riusciti per ogni servizio, nessun errore [M] (addendum § 4).
+
+| Servizio | Riuscite | p50 / p95 | Errori (ora UTC, codice, di chi) |
+| --- | --- | --- | --- |
+| Trascrizione (fine parlato → `turn.end`) | — | — | — |
+| Chat (prima parola) | — | — | — |
+| Sintesi (primo audio) | — | — | — |
+
+Errori nostri e di Mistral: si distinguono dal codice dell'evento `cascade_probe`. Sono nostri `network` con la rete del server giù, e i blocchi del processo. Sono di Mistral `http_5xx`, `http_429`, `server_closed`, `timeout`, `no_text` e `no_turn_end`.
+
+## 2. Dove vanno i 2,2 s lato agente con domande vere
+
+### 2.1 Metodo
+
+Nuovo comando `yarn analyze-turns` (`src/report/turn-split.ts`). Per ogni turno della cascata abbina il `cascade_turn` al suo `turn_latency`: il primo frame scritto a 3CX cade entro −50/+800 ms dal primo audio della sintesi. Poi divide il lato agente in cinque tratte, che sommate danno il `turn_latency` esatto:
+
+1. fine del parlato secondo il VAD dell'agente (`turn_latency.t0`) → ultimo `turn.eager_end`;
+2. `turn.eager_end` → `turn.end`;
+3. `turn.end` → prima parola del modello. È negativa se il modello risponde prima di `turn.end`: il modello parte su `eager_end`;
+4. prima parola → primo audio pronto della sintesi;
+5. primo audio → primo frame scritto a 3CX.
+
+Riporta anche:
+- il tempo del modello dalla richiesta alla prima parola;
+- il tempo della sintesi dal primo testo al primo audio;
+- la lunghezza della domanda;
+- le risposte anticipate scartate;
+- i `turn.resume` (da `stt_trace`).
+
+**Limite:** la lunghezza della prima frase della risposta non era registrata. Da stasera `cascade_turn.firstSentenceChars` la scrive; per le telefonate di oggi manca.
+
+### 2.2 Telefonate B (`agent-1163`), 1144 e 1150, cascata
+
+29 turni, tutti abbinati [M]. Valori in ms, p50 / p95.
+
+| Tratta | 1144 (7) | 1150 (11) | B, 1163 (11) | **Tutte (29)** |
+| --- | --- | --- | --- | --- |
+| **Lato agente** | 2064 / 2301 | 2167 / 3967 | 2222 / 7661 | **2107 / 3967** |
+| 1. Fine parlato → ultimo `eager_end` | 613 / 670 | 686 / 1657 | 824 / 1096 | **686 / 1096** |
+| 2. `eager_end` → `turn.end` | 494 / 561 | 491 / 538 | 439 / 511 | **472 / 538** |
+| 3. `turn.end` → prima parola | 80 / 553 | 188 / 559 | 407 / 5626 | **285 / 651** |
+| 4. Prima parola → primo audio | 684 / 1085 | 679 / 2284 | 564 / 787 | **638 / 1085** |
+| 5. Primo audio → frame a 3CX | 14 / 44 | 10 / 51 | 12 / 32 | **12 / 44** |
+| Modello: richiesta → prima parola | 576 / 1050 | 641 / 1046 | 792 / 6137 | **752 / 1119** |
+| Sintesi: primo testo → primo audio | 684 / 959 | 678 / 2284 | 564 / 787 | **638 / 974** |
+| Domanda (caratteri) | 34 / 48 | 33 / 54 | 33 / 52 | **33 / 53** |
+| Risposte anticipate scartate per turno | 1,86 | 3,64 | 1,91 | **2,55** |
+| Pause riprese (`cascade_barge_in` resumed) | 0 | 1 | 0 | 1 |
+
+- La 1150 ha un turno con 18 `turn.resume` in fila, cioè 18 risposte anticipate scartate. Senza quel turno la media scende a 2,2.
+- La telefonata D (`agent-1169`, nuovo `phoneStyle`) ha:
+  - lato agente 1769 / 2752;
+  - tratta 1: 391 ms, con `turn.resume` in 6 turni su 10;
+  - sintesi: 535 ms.
+
+  Conferma la lettura del § 2.4: la mediana più bassa della D viene da meno `turn.resume`, non dalla modifica dello stile [D].
+
+### 2.3 Confronto con i run del bot
+
+Stesse tratte, p50 [M]:
+
+| Tratta | Bot mattina (`f91e9f55`, `27faccd1`, `6874f95b`; 99 turni) | Bot pomeriggio (`38f0a887`, `2f8e5650`; 169 turni, insieme alle telefonate 1144 e 1150) | Telefonate (29) |
+| --- | --- | --- | --- |
+| **Lato agente** | **1527–1645** | **1942–2055** | **2107** |
+| 1. Fine parlato → ultimo `eager_end` | 280–352 | 397–411 | 686 |
+| … di cui fine parlato → **primo** `eager_end` | 264–292 | — | 327 |
+| … di cui primo → ultimo `eager_end` (`turn.resume`) | 0 (media 109–142) | — | 296 (media 776) |
+| Turni con almeno un `turn.resume` | 4/10, 13/46 | — | 25/29 |
+| 2. `eager_end` → `turn.end` | 460–485 | 468–480 | 472 |
+| 3. `turn.end` → prima parola | 186–225 | 329–400 | 285 |
+| 4. Prima parola → primo audio | 450–524 | 576–658 | 638 |
+| Modello: richiesta → prima parola | 457–474 | 629–656 | 752 |
+| Sintesi: primo testo → primo audio | 450–508 | 569–650 | 638 |
+| Domanda (caratteri) | 49 | 49 | 33 |
+
+Da dove vengono i circa 0,5–0,6 s in più delle telefonate, rispetto ai run del bot della mattina:
+
+- **Tratta 1, +0,35–0,4 s: è il parlato** [M sui tempi, D sulla causa].
+  - Il primo `eager_end` arriva quasi allo stesso momento: 327 ms dopo la fine del parlato al telefono, 264–292 ms col bot.
+  - La differenza è `turn.resume`. Al telefono Voxtral ritira la fine del turno in 25 turni su 29 e la riannuncia circa 300 ms dopo (mediana). Col bot la ritira in un turno su tre o quattro (4 su 10, 13 su 46).
+  - Nessun turno del telefono è senza parole nuove fra il primo `eager_end` e la risposta. Il ritiro arriva insieme alle ultime parole trascritte, in ritardo rispetto al parlato (ritardo di trascrizione 160 ms).
+  - I prompt del bot sono WAV puliti, che finiscono nel silenzio digitale. Il parlato al telefono ha code di voce, pause e rumore di linea.
+- **Tratte 3 e 4, +0,2 s: è Mistral, nel pomeriggio** [M].
+  - Nelle telefonate il modello mette 752 ms per la prima parola e la sintesi 638 ms per il primo audio. Nei run del bot della mattina: 457–474 e 450–508.
+  - Nei run del bot del pomeriggio, fatti **nello stesso momento** delle telefonate 1144 e 1150, il modello mette 629–656 ms e la sintesi 569–650.
+  - Il rallentamento colpisce quindi bot e telefono allo stesso modo: dipende dall'ora, non dalla telefonata [D].
+  - Anche la sonda lo vede: tempo alla prima parola fra 300 e 1070 ms nella giornata, 837–980 ms fra le 16:00 e le 16:20 UTC [M].
+- **Ipotesi scartata:** che la richiesta al modello sia più lenta subito dopo averne annullata una, per una connessione HTTPS da riaprire. Su 953 turni del bot il tempo alla prima parola è lo stesso:
+  - richieste partite subito dopo un annullamento: 469 ms (bot);
+  - richieste partite su un `eager_end`: 477 ms (bot) [M].
+
+Il bot del pomeriggio sta a 1,94–2,06 s di lato agente. A parità di ora, le domande vere costano circa 0,1 s in più, non 0,6 [D].
+
+### 2.4 Turno da 7,7 s della telefonata B (turno 4)
+
+Sequenza dal JSONL dell'agente, in ms dalla fine del parlato secondo il VAD [M]:
+
+| Evento | ms |
+| --- | --- |
+| Primo `eager_end` | +305 |
+| `turn.resume` + parole | +624 |
+| Secondo `eager_end` | +735 |
+| `turn.resume` + parole | +773 |
+| Ultimo `eager_end`: parte la richiesta al modello | **+828** |
+| `turn.end` | +1339 |
+| **Prima parola del modello** | **+6965** (6137 ms dopo la richiesta) |
+| Primo audio della sintesi | +7629 (664 ms dopo la prima parola, normale) |
+| Primo frame a 3CX | +7661 |
+
+- **Trascrizione regolare:** `eager_end` → `turn.end` 511 ms, come gli altri turni.
+- **Nessuna interruzione:** nessun `cascade_barge_in` né `interruption` nella telefonata.
+- **Nessun errore:** nessun `call_error`.
+- **Nessun nuovo tentativo nascosto:** l'SDK `@mistralai/mistralai` ha `retryConfig: { strategy: "none" }` di default per `chat.stream` [M, `node_modules/@mistralai/mistralai/esm/funcs/chatStream.js`]. Un errore 429 o 5xx avrebbe prodotto un `call_error`.
+- **La richiesta è stata una sola:** quella partita sull'ultimo `eager_end` (`llmStartAt` = `eagerEndAt`).
+- **Quanto è raro:** su tutti i 993 turni della cascata registrati dal 2 dicembre [M]:
+  - tempo alla prima parola p50 479 ms, p95 1489, p99 2068;
+  - oltre 3 s: 2 turni, il 4 dicembre alle 14:49 (8,3 s, una chiamata del bot) e alle 15:49 UTC (6,1 s, questo).
+  - Nella stessa ora una chiamata del bot ha avuto anche una sintesi da 3,85 s, e la telefonata 1150 una da 2,28 s (il suo turno 4, 3,97 s di lato agente).
+
+**Conclusione** [D, forte]: è **Mistral**, un picco del modello di chat, non il nostro codice né il parlato.
+
+Rimedio proposto, non implementato: una **richiesta di riserva**. Se la prima parola non arriva entro 1,5 s (sopra il p99 di 2,07 s quasi mai), si manda la stessa richiesta una seconda volta e si usa la prima che risponde.
+- Costo: una richiesta in più in circa il 5% dei turni (p95 del tempo alla prima parola: 1489 ms).
+- Effetto simulato sulle 29 risposte [D]: p95 da 3,97 a 3,52 s, e il turno da 7,7 s diventa di circa 3 s.
+
+### 2.5 Quale leva recupera i 0,4 s
+
+Simulazione sui 29 turni delle telefonate. Si ricalcola il primo audio con i tempi registrati di modello e sintesi:
+- oggi la sintesi parte a max(prima parola, conferma);
+- con la sintesi speculativa l'audio è pronto a max(prima parola + sintesi, conferma).
+
+La conferma è `turn.end` + 50 ms.
+
+| Scenario [D] | Lato agente p50 | p95 |
+| --- | --- | --- |
+| Oggi | 2107 | 3967 |
+| Sintesi speculativa | 2107 | 3967 |
+| Risposta anticipata tenuta dopo `turn.resume`, se le parole non cambiano | 2107 (nessun turno senza parole nuove) | 3967 |
+| Modello −150 ms | 2031 | 3817 |
+| Modello −150 ms + sintesi speculativa | 1957 | 3817 |
+| Modello −250 ms | 2023 | 3717 |
+| **Modello −250 ms + sintesi speculativa** | **1857** | 3717 |
+| Modello −350 ms + sintesi speculativa | 1757 | 3617 |
+| Richiesta di riserva a 1,5 s | 2107 | 3524 |
+
+Lettura [D]:
+- **La sintesi speculativa da sola non serve con i tempi di oggi.** Risparmia qualcosa solo se la prima parola del modello arriva prima della conferma del turno: 5 turni su 29, 14 ms di media.
+- **Il collo di bottiglia è il tempo alla prima parola del modello**, 752 ms contro una finestra fra `eager_end` e conferma di circa 520 ms. Accorciato quello, la sintesi speculativa nasconde anche la sintesi: i due risparmi si sommano.
+- **Leva consigliata:** portare il tempo alla prima parola sotto i 500 ms, insieme a `speculativeTts`. Recupera 0,25–0,35 s di mediana.
+  - Modi possibili, da misurare: un modello più piccolo, come `ministral-8b`, da valutare anche per la qualità delle risposte; un prompt di sistema più corto.
+  - La mattina Mistral Small ci arriva da sé (457–474 ms): i run del bot della mattina stanno a 1,53–1,65 s.
+- **Tratta 1:** l'altra parte grande, 0,69 s. Si riduce solo cambiando il rilevamento dei turni (ritardo di trascrizione, soglie di Voxtral), oggi bloccato dalle decisioni prese.
+
+## 3. Sintesi speculativa
+
+### 3.1 Cosa fa (`cascade.speculativeTts`, spenta di default)
+
+- **Partenza:** la risposta anticipata, partita su `turn.eager_end`, viene sintetizzata appena il modello dà le prime parole. Succede solo se la connessione della sintesi è libera: nessuna risposta precedente in generazione, nessuna pausa per un'interruzione.
+- **Audio trattenuto:** non va a 3CX. Alla conferma del turno passa subito in uscita.
+- **Risposta scartata** (`turn.resume`, parole che cambiano il testo): si scarta anche il suo audio.
+  - Se la generazione è ancora in corso, la connessione della sintesi si riapre in background con `replaceTts()`, perché la generazione non si può annullare.
+  - Se è già finita, non serve riaprire.
+- **Funzioni:** partono solo dopo `turn.end`, come prima. Il testo che il modello dice prima di una funzione può essere già sintetizzato.
+- **Caso di riserva:** se la connessione venisse sostituita mentre una risposta non confermata la usa, il suo testo torna fra quello trattenuto e viene sintetizzato alla conferma, come senza l'opzione. Non dovrebbe succedere.
+
+Misure nuove (campi opzionali; i campi esistenti non cambiano):
+- `cascade_turn`:
+  - `speculativeTts`;
+  - `audioReadyBeforeConfirm`;
+  - `audioReleasedAt`;
+  - `specTtsSavedMs`: risparmio stimato, cioè min(conferma − inizio sintesi, tempo della sintesi al primo audio);
+  - `specTtsDiscarded` e `ttsReopened` nel turno;
+  - `firstSentenceChars`.
+- `call_usage`:
+  - `ttsCharsDiscarded`: caratteri sintetizzati e scartati, cioè il costo in più; sono compresi in `ttsChars`;
+  - `specTtsGenerations` e `specTtsDiscarded`;
+  - `ttsReopened`.
+- `yarn analyze-turns` riporta queste misure per turno e per run. Con l'opzione, la tratta 4 arriva fino al rilascio dell'audio, non al suo arrivo: la somma delle tratte resta il lato agente.
+
+Test (`test/cascade.test.ts`, 7 nuovi):
+- spenta di default, niente sintesi prima di `turn.end`;
+- conferma con audio già pronto: nulla suona prima di `turn.end`, poi suona subito;
+- scarto su `turn.resume` con generazione in corso: la connessione si riapre;
+- turno confermato con testo diverso: la generazione era finita, quindi nessuna nuova connessione e suona solo la risposta giusta;
+- il chiamante continua a parlare durante l'audio trattenuto: non suona mai, e il turno successivo funziona;
+- le funzioni partono solo dopo la conferma.
+
+`yarn build && yarn lint && yarn test`: 153 test, tutti passati (PowerShell, PC).
+
+### 3.2 Cosa ci si aspetta dai run [D]
+
+Nei run del bot della mattina la prima parola arriva 186–225 ms (p50) dopo `turn.end`, quindi dopo la conferma. Ci si aspetta un risparmio piccolo, 0–50 ms di mediana, e pochi caratteri in più: le risposte scartate lo sono di solito prima della loro prima parola. I run servono a confermarlo e a misurare il costo.
+
+### 3.3 Risultati dei run
+
+*In attesa della conferma dell'utente (Appendice B).* Bot sul server; 1 e 5 chiamate da 180 s; prima con l'opzione spenta, poi accesa, tutto il resto uguale.
+
+| Run | `speculativeTts` | Chiamate | Lato agente p50 / p95 | `turn.end` → primo audio p50 / p95 | Risposte scartate per turno | Connessioni riaperte | Caratteri in più |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| — | no | 1 | — | — | — | — | — |
+| — | no | 5 | — | — | — | — | — |
+| — | sì | 1 | — | — | — | — | — |
+| — | sì | 5 | — | — | — | — | — |
+
+## 4. Telefonate di prova
+
+*In attesa delle telefonate dell'utente (Appendice C).*
+
+| Telefonata | Configurazione | Carico | Registrazione 3CX p50 / p95 | Lato agente p50 / p95 | Differenza p50 |
+| --- | --- | --- | --- | --- | --- |
+| — | cascata, `speculativeTts` spento | nessuno | — | — | — |
+| — | cascata, `speculativeTts` spento | nessuno | — | — | — |
+| — | cascata, `speculativeTts` acceso | nessuno | — | — | — |
+| — | cascata, `speculativeTts` acceso | nessuno | — | — | — |
+| — | cascata, opzione migliore | 4–9 chiamate del bot | — | — | — |
+| — | cascata, opzione migliore | 4–9 chiamate del bot | — | — | — |
+
+## 5. Raccomandazione
+
+*Provvisoria, da confermare con § 1, § 3.3 e § 4.*
+
+- **`speculativeTts` di default:** non ancora. Con i tempi di oggi del modello non accorcia la mediana (§ 2.5). Va accesa insieme a un tempo alla prima parola più basso, e misurata con i run.
+- **Obiettivo di lato agente p50 ≤ 1,9 s:** raggiungibile [D] se il modello dà la prima parola in meno di circa 500 ms. Succede la mattina; nel pomeriggio del 4 dicembre no. Con Mistral Small 4 nel pomeriggio, e senza toccare il rilevamento dei turni, no.
+- **Obiettivo sulla registrazione 3CX** (2,5 / 3,5 s): dipende in più dal percorso PBX (0,33–0,66 s nelle telefonate). Da valutare dopo le telefonate del § 4.
+- **Coda:** richiesta di riserva al modello (§ 2.4).
+- **Segnalazione a 3CX:** dipende dalle telefonate sotto carico del § 4.
+
+## 6. Modifiche al codice
+
+| Commit | Contenuto |
+| --- | --- |
+| `2a1312c` | `yarn analyze-turns`: ripartizione del lato agente per turno della cascata, per prefisso di `callId` o per run del bot; tipi dei nuovi campi |
+| `be9a54d` | `cascade.speculativeTts` (spenta di default); `firstSentenceChars`, caratteri scartati e connessioni riaperte negli eventi; README |
+
+Non toccati: il motore managed, `AgentCallMeter`, il VAD, le soglie, `turn_latency`. Con l'opzione spenta il comportamento dell'agente non cambia: gli eventi hanno solo campi in più.
+
+## Appendice A. Costo stimato delle prove [D]
+
+Con circa $0,017 al minuto di chiamata (addendum § 4.3):
+- run del bot, 2 × (1 + 5 chiamate × 180 s) = 36 minuti: **~$0,61**, più i caratteri scartati, attesi pochi;
+- telefonate, 6 × circa 4 minuti: **~$0,41**;
+- carico del bot durante le ultime 2 telefonate, circa 6 chiamate × 5 minuti × 2: **~$1,0**.
+
+## Appendice B. Run del bot con e senza `speculativeTts`
+
+Da fare solo dopo la conferma dell'utente. I comandi sono nel messaggio di sessione del 4 dicembre: aggiornamento del server, configurazione `config-spec.yaml`, un agente per volta.
+
+## Appendice C. Telefonate
+
+Stessa scaletta dell'addendum, Appendice A. Istruzioni passo passo nel messaggio di sessione del 4 dicembre.
