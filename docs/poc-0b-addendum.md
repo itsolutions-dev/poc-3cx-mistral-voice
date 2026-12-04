@@ -4,7 +4,7 @@ Addendum a `docs/poc-0b-report.md`, 4 dicembre 2026.
 Branch `claude/phase-0b-cascade` (non pushato), cartella `examples/mistral-voice`.
 Legenda: **[M]** misurato, **[D]** dedotto.
 
-> **Stato: bozza.** Codice e procedure sono pronti e provati con test unitari. I run fatturati e la prova al telefono non sono ancora fatti: le tabelle dei risultati sono vuote (`—`).
+> **Stato: bozza.** Codice e procedure sono pronti e provati con test unitari. I run di carico (§ 2) sono fatti; la prova al telefono (§ 3) e la sonda di 24 ore (§ 4) no: le loro tabelle sono vuote (`—`).
 
 Decisioni già prese, non rimesse in discussione: motore a cascata, server `eu`, configurazione da `config.yaml`, ritardo di trascrizione 160 ms, attesa a fine turno 50 ms.
 
@@ -60,12 +60,34 @@ Un ritardo minimo negativo indica che il primo frame era già in ritardo, oppure
 
 | Run | Bot su | Chiamate | Andata p50 / p95 | Lato agente p50 / p95 | Ritorno p50 / p95 | Lato bot p50 / p95 | Ritardo in ricezione p95 / max |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| — | server | 1 | — | — | — | — | — |
-| — | server | 5 | — | — | — | — | — |
-| — | PC | 1 | — | — | — | — | — |
-| — | PC | 5 | — | — | — | — | — |
+| `f91e9f55` | server | 1 | 70 / 73 | 1645 / 1918 | 184 / 206 | 1815 / 2076 | 1 / 13 |
+| `27faccd1` | server | 5 | 82 / 91 | 1607 / 1985 | 870 / 1205 | 2454 / 2985 | 701 / 1533 |
+| `4aea3868` | PC | 1 | 375 / 518 | 1526 / 2088 | 646 / 884 | 2403 / 3151 | 562 / 1018 |
+| `a874d8f9` | PC | 5 | 231 / 415 | 1651 / 2150 | 1217 / 1610 | 2955 / 3586 | 1019 / 1902 |
 
-Lettura: _da scrivere dopo i run_.
+Tutti i valori in ms [M], 4 dicembre 2026, agente sul server Linux con motore a cascata su `eu`. L'andata è quella dalla fine del parlato del prompt. Il ritardo in ricezione è il peggiore fra le chiamate del run. Turni abbinati per `callid`: 10/10, 43/43, 9/9, 48/48. Tutti i run sono finiti con `outcome: completed` e nessuna chiamata rimasta aperta.
+
+Lettura:
+- **Il lato agente non cambia** fra 1 e 5 chiamate, né spostando il bot: 1,5–1,65 s di mediana [M].
+- **Percorso PBX a riposo, bot sul server:** 70 ms all'andata e 184 ms al ritorno, circa 250 ms in tutto [M].
+- **Con 5 chiamate il ritorno sale a 870 ms di mediana** [M]:
+  - il ritardo in più è fisso per chiamata: uguale su tutti i turni entro ±20 ms, ma diverso da una chiamata all'altra (da 530 a 1000 ms);
+  - nasce all'avvio: nei primi 2–6 s il bot riceve l'audio a raffiche ogni secondo, con 0,6–0,86 s di audio per secondo. Poi i frame arrivano regolari, ma il ritardo accumulato resta;
+  - l'agente non è sovraccarico: ritardo dell'event loop sotto 30 ms in agente e bot, CPU sotto il 40%;
+  - 3 chiamate su 5 non hanno sentito il benvenuto;
+  - sulle due chiamate il cui primo frame è arrivato regolare, il ritardo in più coincide col ritardo in ricezione del bot (686 contro 698 ms, 530 contro 516 ms) [M].
+- **Ipotesi da verificare** [D]: un accumulo all'avvio dello stream di invio dell'agente, oppure un buffer di 3CX sulla tratta di ricezione. Indizi:
+  - l'agente apre lo stream di invio a inizio chiamata, mentre si avviano anche le altre;
+  - l'SDK lo considera aperto prima che la connessione HTTP sia su, e intanto accoda frame da 20 ms, silenzio compreso;
+  - il bot apre il suo stream di invio solo alla prima domanda, e l'andata non ha il problema.
+
+  Se l'ipotesi è giusta, anche i chiamanti veri avrebbero 0,5–1 s in più quando più chiamate iniziano ravvicinate.
+- **Bot sul PC:** la divisione fra andata e ritorno dipende dalla differenza NTP fra PC e server, che non è misurata. La loro somma invece non ne dipende [D]:
+  - 1 chiamata: circa 1020 ms contro 254 dal server [M];
+  - una sola chiamata dal PC ha 138 buchi e 229 raffiche in ricezione: la rete fra il PC e 3CX aggiunge ritardo e irregolarità sue [M].
+
+  Con 5 chiamate dal PC si vede lo stesso ritardo fisso per chiamata, più grande: 1,2–1,6 s. Una chiamata su cinque non lo ha (238 ms).
+- **Conseguenza** [D]: per misurare il percorso PBX vale il bot sul server, nella stessa rete dell'agente. Il bot sul PC misura in più la rete dell'ufficio.
 
 ## 3. Latenza percepita da un telefono vero
 
@@ -163,6 +185,7 @@ La proposta numerica arriverà con le misure.
 | `96ed698` | `yarn analyze-path`: separazione di andata, agente e ritorno; `process_sample.wallMinusClockMs` |
 | `45dd39d` | `yarn analyze-recording`: pause fra i turni in una registrazione |
 | `92f11a8` | `yarn probe --engine cascade` e sezione 4b di `yarn report` |
+| `48ac9c0` | `yarn analyze-path --csv` crea la cartella di uscita |
 
 Non toccati:
 - il motore managed;
