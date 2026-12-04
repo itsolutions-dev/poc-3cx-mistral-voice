@@ -103,7 +103,7 @@ Lettura:
 ### 3.1 Metodo
 
 - **Registrazione acustica:** chiamata da un cellulare in vivavoce al numero dell'agente; un secondo dispositivo registra la stanza.
-- **Registrazione della chiamata fatta da 3CX**, se attiva.
+- **Registrazione della chiamata fatta da 3CX: non disponibile.** Nella documentazione ufficiale la registrazione automatica è un'impostazione dell'utente (Users → utente → Options → Call Recordings → Record Calls) [M, rights-recordings, 10 novembre 2026]. L'applicazione Call Control è invece un route point creato in Integrations → API, e né la guida né la specifica degli endpoint prevedono una registrazione o un'azione per avviarla [M, call-control-api, 10 settembre 2026; call-control-api-endpoints, 19 marzo 2025]. Una chiamata dal cellulare al route point non passa da nessun utente, quindi non viene registrata [D].
 - **Analisi:** `yarn analyze-recording` trova i segmenti di parlato con il VAD a energia esistente (soglia automatica = rumore di fondo + 15 dB). Le pause sotto 700 ms restano dentro un turno. Assumendo che i turni si alternino a partire dal benvenuto dell'agente, misura le pause chiamante → agente. Segnala i casi dubbi:
   - turni corti;
   - un turno con il volume dell'altra parte;
@@ -112,9 +112,9 @@ Lettura:
   - un numero di domande diverso da quello atteso.
 - **Due misure:**
   - la registrazione acustica è la latenza vera, rete mobile compresa;
-  - la registrazione di 3CX esclude la rete mobile e la tratta fino al PBX.
+  - il lato agente della stessa chiamata (`turn_latency`) è la parte che controlliamo.
 
-  La differenza fra le due è la parte della rete telefonica [D].
+  La differenza fra le due è il percorso PBX più la rete telefonica [D]. Il percorso PBX da solo è misurato dal bot in § 2.
 - **Confronto:** stessa scaletta di 10 domande con `engine: cascade` (server `eu`) e con `engine: managed`. Il motore managed deve usare il server `global`, perché su `eu` le sessioni vocali danno 404 [M, fase 0].
 
 ### 3.2 Risultati
