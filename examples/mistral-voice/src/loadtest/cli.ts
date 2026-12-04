@@ -11,14 +11,20 @@ import type { Scenario } from '../metrics/events.ts';
 import { hostInfo } from '../metrics/host-info.ts';
 import { ProcessSampler } from '../metrics/process-sampler.ts';
 import { JsonlRecorder } from '../metrics/recorder.ts';
+import { FRAME_MS, TCX_FRAME_SAMPLES } from '../audio/pcm.ts';
+import { lastAudibleFrame } from '../preflight/checks.ts';
 import { runBotCall } from './bot-call.ts';
-import type { BotPrompts } from './bot-call.ts';
+import type { BotPrompts, PromptClip } from './bot-call.ts';
 import { OutboundCallTracker } from './outbound-calls.ts';
+import { ABORT_GRACE_MS, RUN_MARGIN_MS, armDeadline, settleCalls } from './run-deadline.ts';
 import { readWav } from './wav.ts';
 
 const USAGE = `Usage:
   yarn loadtest --scenario concurrency --calls 10 [--duration 180] [--stagger 1000]
-  yarn loadtest --scenario interruption [--trials 20] [--calls 1]`;
+  yarn loadtest --scenario interruption [--trials 20] [--calls 1] [--duration 900]
+
+The run always ends within its planned length (stagger + duration; for interruption
+--duration is the cap) plus ${RUN_MARGIN_MS / 1000} s: then the calls still running are dropped.`;
 
 /**
  * Synthetic caller. Runs in its own process (and ideally on its own host) so
@@ -41,7 +47,7 @@ async function main(): Promise<void> {
     }
     const scenario = oneOf<Scenario>(values.scenario, 'scenario', ['concurrency', 'interruption'], 'concurrency');
     const calls = intOption(values.calls, 'calls', scenario === 'concurrency' ? 5 : 1);
-    const durationSec = intOption(values.duration, 'duration', 180);
+    const durationSec = intOption(values.duration, 'duration', scenario === 'concurrency' ? 180 : 900);
     const staggerMs = intOption(values.stagger, 'stagger', 1000);
     const totalTrials = intOption(values.trials, 'trials', 20);
 
@@ -51,7 +57,7 @@ async function main(): Promise<void> {
     const appSecret = requireSecret('TCX_BOT_APP_SECRET');
     const promptsDir = resolve(process.cwd(), bot.promptsDir);
     const prompts: BotPrompts = {
-        turns: bot.turnPrompts.map((p) => readWav(join(promptsDir, p))),
+        turns: bot.turnPrompts.map((p) => promptClip(p, readWav(join(promptsDir, p)), config.vad.thresholdDbfs)),
         longAnswer: readWav(join(promptsDir, bot.longAnswerPrompt)),
         bargeIn: readWav(join(promptsDir, bot.bargeInPrompt)),
     };
@@ -78,7 +84,10 @@ async function main(): Promise<void> {
     tracker.start();
     sampler.start();
     const destination = bot.agentDestination ?? config.agent.appId;
-    log.info({ runId, scenario, calls, destination, metrics: recorder.path }, 'load test starting');
+    // Concurrency: calls start every `stagger` ms and each talks for `duration`. Interruption: `duration` is the cap.
+    const plannedMs = scenario === 'concurrency' ? staggerMs * (calls - 1) + durationSec * 1000 : durationSec * 1000;
+    const deadline = armDeadline(plannedMs + RUN_MARGIN_MS, controller);
+    log.info({ runId, scenario, calls, destination, maxRunSec: (plannedMs + RUN_MARGIN_MS) / 1000, metrics: recorder.path }, 'load test starting');
     recorder.record({ type: 'run_marker', ts: systemClock.now(), runId, phase: 'start', scenario, calls });
 
     const trialsPerCall = Math.ceil(totalTrials / calls);
@@ -109,18 +118,30 @@ async function main(): Promise<void> {
         );
         if (i < calls - 1) await new Promise((r) => setTimeout(r, staggerMs));
     }
-    await Promise.allSettled(runs);
+    const callsLeft = await settleCalls(runs, controller.signal, ABORT_GRACE_MS);
+    deadline.cancel();
+    const outcome = deadline.fired ? 'run_timeout' : controller.signal.aborted ? 'aborted' : 'completed';
 
-    recorder.record({ type: 'run_marker', ts: systemClock.now(), runId, phase: 'end', scenario, calls });
+    recorder.record({ type: 'run_marker', ts: systemClock.now(), runId, phase: 'end', scenario, calls, outcome, callsLeft });
     sampler.stop();
     tracker.stop();
     client.disconnect();
     await recorder.close();
-    log.info({ runId }, 'load test finished');
+    log.info({ runId, outcome, callsLeft }, 'load test finished');
 }
 
-main().catch((err: unknown) => {
-    console.error('Fatal error:', errorMessage(err));
-    console.error(USAGE);
-    process.exit(1);
-});
+function promptClip(name: string, samples: Int16Array, thresholdDbfs: number): PromptClip {
+    const frames = Math.ceil(samples.length / TCX_FRAME_SAMPLES);
+    const last = lastAudibleFrame(samples, TCX_FRAME_SAMPLES, thresholdDbfs);
+    return { name, samples, trailingSilenceMs: (frames - 1 - last) * FRAME_MS };
+}
+
+// Exit explicitly: a call stuck in a PBX request (callsLeft > 0) would otherwise keep the process alive.
+main().then(
+    () => process.exit(0),
+    (err: unknown) => {
+        console.error('Fatal error:', errorMessage(err));
+        console.error(USAGE);
+        process.exit(1);
+    },
+);

@@ -32,6 +32,10 @@ export interface RunMarkerEvent {
     phase: 'start' | 'end';
     scenario: Scenario;
     calls: number;
+    /** End marker only (absent before 2026-12-04): completed, run_timeout (safety deadline) or aborted (signal). */
+    outcome?: 'completed' | 'run_timeout' | 'aborted';
+    /** End marker only: calls still running when the bot gave up waiting for them. */
+    callsLeft?: number;
 }
 
 export interface CallStartedEvent {
@@ -109,6 +113,60 @@ export interface TurnLatencyEvent {
     /** First agent audio. */
     t1: number;
     latencyMs: number;
+}
+
+/**
+ * Bot only, one per answered turn (since 2026-12-04): the data needed to split the
+ * bot-side latency into outbound path, agent and return path. `turn_latency` is
+ * unchanged; this event adds what it lacks.
+ */
+export interface BotTurnEvent {
+    type: 'bot_turn';
+    ts: number;
+    callId: string;
+    runId: string;
+    /** 3CX call id of the bot's leg (`participant.info.callid`); the agent writes it in its callId. */
+    pbxCallId: number | null;
+    turn: number;
+    prompt: string;
+    /** Silence at the end of the prompt WAV, after its last frame at or above the VAD threshold. */
+    promptTrailingSilenceMs: number;
+    /** Last prompt frame handed to the PBX (same as turn_latency.t0). */
+    t0: number;
+    /** End of the prompt's speech: t0 - promptTrailingSilenceMs (comparable with the agent's VAD end of speech). */
+    speechEndAt: number;
+    /** First agent audio heard (same as turn_latency.t1). */
+    t1: number;
+    /** Receive lag (see BotRxTimingEvent) of the latest frame when the answer was heard. */
+    rxLagMs: number | null;
+}
+
+/**
+ * Bot only, one per call (since 2026-12-04): how the audio received from the PBX
+ * departs from real time. Lag of frame n = arrival(n) - (arrival(0) + n x 20 ms).
+ */
+export interface BotRxTimingEvent {
+    type: 'bot_rx_timing';
+    ts: number;
+    callId: string;
+    runId: string;
+    pbxCallId: number | null;
+    frames: number;
+    firstFrameAt: number;
+    lastFrameAt: number;
+    lagP50Ms: number;
+    lagP95Ms: number;
+    lagMaxMs: number;
+    lagMinMs: number;
+    lagFinalMs: number;
+    /** Inter-arrival times of 100 ms or more. */
+    gaps: number;
+    gapMaxMs: number;
+    /** Groups of 5 or more frames (100 ms of audio) arriving within 20 ms. */
+    bursts: number;
+    burstMaxFrames: number;
+    /** The first 20 bursts: arrival, silence before, frames. */
+    burstLog: { at: number; gapMs: number; frames: number }[];
 }
 
 export interface InterruptionEvent {
@@ -280,6 +338,8 @@ export type MetricEvent =
     | CallErrorEvent
     | CallEndedEvent
     | TurnLatencyEvent
+    | BotTurnEvent
+    | BotRxTimingEvent
     | InterruptionEvent
     | CascadeTurnEvent
     | CascadeBargeInEvent

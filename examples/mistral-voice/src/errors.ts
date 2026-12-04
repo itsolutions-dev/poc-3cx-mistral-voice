@@ -13,7 +13,13 @@ export type PocErrorCode =
     | 'audio_error'
     | 'scenario_timeout'
     | 'call_setup_failed'
-    | 'capacity_exceeded';
+    | 'capacity_exceeded'
+    /** Load test: the 3CX receive stream ended or failed while the call was running. */
+    | 'stream_closed'
+    /** Load test: a prompt was not handed to the PBX in time (the 3CX send stream is gone). */
+    | 'play_timeout'
+    /** Load test: the run went past its duration plus the fixed margin. */
+    | 'run_timeout';
 
 export class PocError extends Error {
     readonly code: PocErrorCode;
