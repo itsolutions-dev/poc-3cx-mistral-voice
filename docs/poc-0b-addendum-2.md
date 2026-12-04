@@ -4,11 +4,11 @@ Completa `docs/poc-0b-report.md` e `docs/poc-0b-addendum.md`. 4 dicembre 2026, b
 Legenda: **[M]** misurato, **[D]** dedotto.
 
 > **Stato: bozza.**
-> - Fatti: § 2 (ripartizione del lato agente), § 3 (turno da 7,7 s), § 4.1 (sintesi speculativa: codice e test).
+> - Fatti: § 2 (ripartizione del lato agente, turno da 7,7 s), § 3.1 (sintesi speculativa: codice e test).
+> - Fatti anche i run del bot (§ 3.3).
 > - In attesa:
 >   - § 1: la sonda di 24 ore finisce il 5 dicembre verso le 11:55 UTC;
->   - § 4.3: i run del bot, che richiedono la conferma dell'utente;
->   - § 5: le telefonate dell'utente.
+>   - § 4: le telefonate dell'utente.
 
 Decisioni già prese, non rimesse in discussione:
 - motore a cascata, server `eu`, configurazione da `config.yaml`;
@@ -29,6 +29,7 @@ Decisioni già prese, non rimesse in discussione:
   - circa 0,37 s vengono da `turn.resume`. Voxtral annuncia la fine del turno, la ritira e la riannuncia in 25 turni su 29 delle telefonate, contro 4–13 su 10–46 del bot;
   - il resto viene da modello e sintesi più lenti nel pomeriggio. Sono lenti allo stesso modo per il bot nello stesso momento: non dipende dalla telefonata.
 - **Turno da 7,7 s della telefonata B:** una sola richiesta al modello ha messo 6,1 s per la prima parola. È **Mistral** [D, forte]: trascrizione regolare, nessun errore, nessun nuovo tentativo dell'SDK. Su 993 turni registrati succede 2 volte (0,2%).
+- **Run del bot con e senza sintesi speculativa** [M]: mediana uguale (1709 contro 1706 ms con 5 chiamate), audio mai pronto prima della conferma, 0,5% di caratteri in più. In un turno una connessione riaperta dopo uno scarto ha fatto aspettare la risposta 1,8 s (§ 3.3).
 - **Sintesi speculativa** [D, simulazione sui tempi registrati]:
   - da sola non recupera quasi nulla: 0 ms di mediana, 14 ms di media. La prima parola del modello arriva dopo la conferma del turno in 24 turni su 29;
   - diventa utile solo con un modello che dia la prima parola prima. Con 250 ms in meno di modello il lato agente scende da 2,11 a 1,86 s di mediana (sotto l'obiettivo di 1,9 s); senza sintesi speculativa scenderebbe solo a 2,02 s.
@@ -231,14 +232,39 @@ Nei run del bot della mattina la prima parola arriva 186–225 ms (p50) dopo `tu
 
 ### 3.3 Risultati dei run
 
-*In attesa della conferma dell'utente (Appendice B).* Bot sul server; 1 e 5 chiamate da 180 s; prima con l'opzione spenta, poi accesa, tutto il resto uguale.
+4 dicembre, dalle 17:46 alle 18:00 UTC, bot e agente sul server. Prima `config.yaml`, poi `config-spec.yaml`, identico salvo `cascade.speculativeTts: true`. Tutti i run hanno finito con `outcome: completed`. Valori in ms [M].
 
-| Run | `speculativeTts` | Chiamate | Lato agente p50 / p95 | `turn.end` → primo audio p50 / p95 | Risposte scartate per turno | Connessioni riaperte | Caratteri in più |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| — | no | 1 | — | — | — | — | — |
-| — | no | 5 | — | — | — | — | — |
-| — | sì | 1 | — | — | — | — | — |
-| — | sì | 5 | — | — | — | — | — |
+| Run | `speculativeTts` | Chiamate | Turni | Lato agente p50 / p95 | `turn.end` → primo audio p50 / p95 | Risposte scartate per turno | Connessioni riaperte | Caratteri in più |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `ac78b0f3` | no | 1 | 8 | 1478 / 2058 | 586 / 1234 | 1,38 | 0 | 0 |
+| `92fdfed4` | no | 5 | 42 | 1709 / 2824 | 809 / 1749 | 1,60 | 3 (interruzioni) | 0 |
+| `104f0365` | sì | 1 | **2** | 1417 / 1579 | 561 / 628 | 1,00 | 0 | 0 |
+| `45e801fb` | sì | 5 | 41 | 1706 / 3449 | 830 / 2599 | 1,49 | 4 (3 per scarti, 1 per un'interruzione) | 51 su 10 375 (0,5%) |
+
+Uso della sintesi speculativa nei due run con l'opzione accesa [M]:
+- partita in 12 turni su 43. Negli altri 31 la prima parola è arrivata dopo la conferma: si è seguito il percorso normale;
+- **audio pronto prima della conferma: 0 turni su 43**;
+- risparmio stimato (`specTtsSavedMs`): 20 ms di media nel run da 5 chiamate, al massimo 173 ms;
+- generazioni scartate: 3, tutte ancora in corso, quindi 3 connessioni riaperte;
+- costo in più: 51 caratteri, circa $0,0007.
+
+**Costo nascosto: l'attesa della connessione riaperta** [M]. Quando una sintesi speculativa viene scartata mentre è in corso, la risposta confermata deve aspettare la nuova connessione:
+- chiamata `agent-1181`, turno 4: la sintesi è partita **1830 ms** dopo la prima parola, e il lato agente è stato 3298 ms invece di circa 1600;
+- `agent-1182`, turno 4: 334 ms di attesa;
+- `agent-1182`, turno 7: la connessione era già pronta.
+
+Il p95 del run acceso (3449) è più alto di quello spento (2824). Una parte viene da questa attesa; un'altra dai picchi della sintesi di Mistral, presenti in entrambi i run (fino a 4,46 s nel run acceso, 2,27 s in quello spento). Con un run per parte il p95 non si attribuisce con sicurezza [D].
+
+Errori di Mistral durante i run [M]:
+- **`104f0365`:** la chiamata è finita dopo 38 s, al terzo turno. Mistral ha chiuso la connessione della sintesi (`RealtimeSpeechException: Connection closed by the server`), 2,6 s dopo la fine del turno 2, senza nessuna generazione in corso. L'agente tratta la chiusura come fatale (`tts_failed`) e chiude la chiamata.
+  - Lo stesso errore c'era già il 3 dicembre alle 21:39, prima di questa opzione: 2 volte su circa 120 chiamate della cascata. È Mistral, non l'opzione [D].
+  - Il run da 1 chiamata con l'opzione accesa ha quindi solo 2 turni: non è confrontabile.
+- **`45e801fb`:** due 503 della chat (`upstream connect error`) su richieste anticipate. Non fatali: la risposta è ripartita a `turn.end`.
+
+**Lettura** [D]:
+- la sintesi speculativa fa quanto previsto (§ 3.2): con la prima parola del modello quasi sempre dopo la conferma, non accorcia la mediana (1709 contro 1706 ms con 5 chiamate);
+- costa pochissimo in caratteri, ma una riapertura della connessione può aggiungere fino a 1,8 s a un turno;
+- per renderla utile serve un modello più rapido (§ 2.5) e **una connessione della sintesi di riserva già aperta**, così uno scarto non fa aspettare la risposta successiva.
 
 ## 4. Telefonate di prova
 
@@ -257,7 +283,8 @@ Nei run del bot della mattina la prima parola arriva 186–225 ms (p50) dopo `tu
 
 *Provvisoria, da confermare con § 1, § 3.3 e § 4.*
 
-- **`speculativeTts` di default:** non ancora. Con i tempi di oggi del modello non accorcia la mediana (§ 2.5). Va accesa insieme a un tempo alla prima parola più basso, e misurata con i run.
+- **`speculativeTts` di default: no.** Nei run non accorcia la mediana e può allungare un turno fino a 1,8 s quando riapre la connessione (§ 3.3). Va riconsiderata con un modello più rapido e con una connessione della sintesi di riserva.
+- **Affidabilità:** riaprire la connessione della sintesi quando Mistral la chiude, invece di chiudere la chiamata (2 chiamate su circa 120). Ripetere la richiesta al modello dopo un 503.
 - **Obiettivo di lato agente p50 ≤ 1,9 s:** raggiungibile [D] se il modello dà la prima parola in meno di circa 500 ms. Succede la mattina; nel pomeriggio del 4 dicembre no. Con Mistral Small 4 nel pomeriggio, e senza toccare il rilevamento dei turni, no.
 - **Obiettivo sulla registrazione 3CX** (2,5 / 3,5 s): dipende in più dal percorso PBX (0,33–0,66 s nelle telefonate). Da valutare dopo le telefonate del § 4.
 - **Coda:** richiesta di riserva al modello (§ 2.4).
@@ -277,7 +304,7 @@ Non toccati: il motore managed, `AgentCallMeter`, il VAD, le soglie, `turn_laten
 Con circa $0,017 al minuto di chiamata (addendum § 4.3):
 - run del bot, 2 × (1 + 5 chiamate × 180 s) = 36 minuti: **~$0,61**, più i caratteri scartati, attesi pochi;
 - telefonate, 6 × circa 4 minuti: **~$0,41**;
-- carico del bot durante le ultime 2 telefonate, circa 6 chiamate × 5 minuti × 2: **~$1,0**.
+- carico del bot durante le ultime 2 telefonate, 6 chiamate × 6 minuti × 2: **~$1,2**.
 
 ## Appendice B. Run del bot con e senza `speculativeTts`
 
