@@ -215,6 +215,25 @@ yarn probe --interval 300 --duration 86400
 ```
 
 ```bash
+# 4b: availability of the cascade engine (transcription, chat, speech), in its own process
+yarn probe --engine cascade --interval 300 --duration 86400
+```
+
+```bash
+# Where the bot-side latency goes: outbound path, agent, return path (agent and bot JSONL in one directory)
+yarn analyze-path [--run <runId>] [--csv ./results]
+# Latency perceived on a real phone: pauses between turns in a call recording (WAV, any rate)
+yarn analyze-recording recording.wav --expect 10
+```
+
+The bot ends a call when the 3CX receive stream closes (`call_ended.reason: stream_closed`) and the
+whole run ends within its planned length + 120 s (`run_marker.outcome: run_timeout`). Per call it
+writes `bot_rx_timing` (lag of received audio against real time, gaps, bursts) and per answered
+turn `bot_turn` (prompt trailing silence, 3CX callid to pair with the agent call). For the
+outbound/return split run the bot on the agent's host: `yarn analyze-path` puts both on one clock
+with `process_sample.wallMinusClockMs`.
+
+```bash
 # Offline cost of the bridge's own audio path (no PBX, no Mistral)
 yarn bench --calls 5,10,20 --duration 30
 ```
