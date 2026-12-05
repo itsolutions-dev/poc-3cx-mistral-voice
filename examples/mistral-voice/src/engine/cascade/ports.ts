@@ -45,11 +45,14 @@ export interface TtsStream {
     sendText(text: string): Promise<void>;
     flush(): Promise<void>;
     close(): Promise<void>;
+    /** Closed by either side (a connection opened in advance may be closed before it is used). Optional. */
+    isClosed?(): boolean;
     /** Raw float32 little-endian mono PCM at the configured rate. */
     events(): AsyncIterable<TtsEvent>;
 }
 
-export type TtsConnector = () => Promise<TtsStream>;
+/** Opens a speech connection with `voiceId`, or with the configured voice when omitted. */
+export type TtsConnector = (voiceId?: string) => Promise<TtsStream>;
 
 export interface LlmToolCall {
     id: string;

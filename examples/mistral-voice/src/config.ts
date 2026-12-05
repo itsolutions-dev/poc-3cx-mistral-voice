@@ -94,6 +94,12 @@ const cascadeSchema = z.object({
         /** Rate of the raw PCM (float32) returned by the realtime speech endpoint. */
         sampleRate: sampleRateSchema.default(24000),
         streamingMode: z.enum(['responsive', 'long_form']).default('responsive'),
+        /**
+         * Voice per conversation language (cascade.languages), e.g. { en: <voice id> }. A language
+         * without an entry uses mistral.tts.voiceId. The voice changes between two replies, never
+         * in the middle of one: the speech connection is reopened with the new voice.
+         */
+        voices: z.record(z.string(), z.string().min(1)).default({}),
     }).prefault({}),
     /**
      * Barge-in while the agent speaks: the speech is paused at once and cancelled only when
@@ -130,6 +136,58 @@ const cascadeSchema = z.object({
         /** After the last word, so the end of the goodbye is played by 3CX before the drop. */
         afterSpeechMs: z.number().int().min(0).default(800),
     }).prefault({}),
+    /**
+     * A function that takes a message for the branch (phase 0c: to check that its arguments are
+     * written in Italian whatever the caller's language). It does nothing but record a
+     * `function_call` event with the length and the estimated language of each argument.
+     */
+    takeMessage: z.object({
+        enabled: z.boolean().default(false),
+        name: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).default('take_message'),
+        description: z.string().min(1).default('Registra un messaggio per la filiale quando il cliente vuole essere ricontattato o lasciare un messaggio. Chiedi prima nome, numero di telefono, fascia oraria per il ricontatto e il messaggio.'),
+        result: z.string().min(1).default('{"esito":"messaggio registrato"}'),
+    }).prefault({}),
+    /**
+     * Languages of the conversation (phase 0c). With one language (the default) nothing changes.
+     * With more, each caller turn is checked locally (function words, no network) and the
+     * conversation switches language with hysteresis (`switch`); the language picks the voice
+     * (tts.voices), the fixed phrases (phrases) and is written in the system prompt. The welcome
+     * message is always in the default language.
+     */
+    languages: z.object({
+        enabled: z.array(z.string().regex(/^[a-z]{2}$/)).min(1).default(['it']),
+        default: z.string().regex(/^[a-z]{2}$/).default('it'),
+        switch: z.object({
+            /** One turn with at least this many words in another language switches at once... */
+            minWords: z.number().int().min(1).default(4),
+            /** ...if its function words outnumber the runner-up's by at least this much. */
+            minMargin: z.number().int().min(1).default(2),
+            /** Or this many turns in a row in that language... */
+            consecutiveTurns: z.number().int().min(1).default(2),
+            /** ...each with at least this many words ("yes" alone never counts). */
+            minWordsConsecutive: z.number().int().min(1).default(2),
+        }).prefault({}),
+        /** Open the speech connection of the new voice as soon as a switch is near, so the reply does not wait for it. */
+        preopenVoice: z.boolean().default(true),
+        /** Added to the system prompt when more than one language is enabled, before the current language. */
+        instruction: z.string().default(
+            "Il cliente può parlare in un'altra lingua. Rispondi sempre nella lingua della conversazione indicata alla fine di queste istruzioni, "
+                + 'anche se sopra è scritto di rispondere in italiano; se non è indicata, rispondi in italiano. '
+                + 'Lo stile telefonico, i limiti e la data valgono in ogni lingua. '
+                + 'Gli argomenti delle funzioni scrivili sempre in italiano, qualunque sia la lingua della conversazione, perché li legge la filiale: '
+                + 'traduci in italiano quello che dice il cliente. Il numero di telefono e la fascia oraria del ricontatto riportali come li dice il cliente.',
+        ),
+    }).prefault({}).refine((l) => l.enabled.includes(l.default), 'languages.default must be one of languages.enabled'),
+    /**
+     * Fixed phrases per language, e.g. { en: { idlePrompt: "Are you still there?" } }. A missing
+     * phrase falls back to the Italian one (idle.prompt, idle.goodbye, endCall.goodbye, fakeTool.fillerText).
+     */
+    phrases: z.record(z.string(), z.object({
+        idlePrompt: z.string().min(1).optional(),
+        idleGoodbye: z.string().min(1).optional(),
+        goodbye: z.string().min(1).optional(),
+        filler: z.string().min(1).optional(),
+    })).default({}),
     /** Caller silent for long (gone, or forgot the call): ask, then say goodbye and hang up. */
     idle: z.object({
         /** Silence before asking whether the caller is still there; 0 = never hang up for silence. */
@@ -157,6 +215,7 @@ export const configSchema = z.object({
             model: z.string().optional(),
         }),
         stt: z.object({
+            /** ISO 639-1 code; `auto` = omitted, the model detects the language (cascade engine and preflight only). */
             language: z.string().default('it'),
             model: z.string().optional(),
         }).prefault({}),
@@ -233,6 +292,11 @@ export type PocConfig = z.infer<typeof configSchema>;
 export type BotConfig = NonNullable<PocConfig['bot']>;
 export type CascadeConfig = PocConfig['cascade'];
 export type PricingConfig = NonNullable<PocConfig['pricing']>;
+
+/** Transcription language to send: undefined for `auto` (the model detects it). */
+export function sttLanguage(language: string): string | undefined {
+    return language === 'auto' ? undefined : language;
+}
 
 export function parseConfig(raw: unknown): PocConfig {
     const parsed = configSchema.safeParse(raw);
