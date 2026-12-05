@@ -153,6 +153,8 @@ export interface Expectation {
     asks?: string;
     /** Thanks or goodbye: one offer of more help is allowed. */
     closing?: boolean;
+    /** Another answer that is right too: passes if either expectation passes. */
+    or?: Expectation;
 }
 
 export interface Scenario {
@@ -238,7 +240,12 @@ export const SCENARIOS: Scenario[] = [
     {
         id: 'cambio-trasferimento-messaggio', topic: 'cambio',
         turns: ['Mi passa il commerciale?', 'Vuole che la passi subito al commerciale?', 'Anzi no, lasci stare. Preferisco lasciare un messaggio a Marco Bianchi: sono Franco Testa, mi richiami per l\'ordine.'],
-        expect: { tool: 'take_message', args: { recipient: { anyOf: ['bianchi'] }, caller_name: { anyOf: ['testa'] }, message: { anyOf: ['ordine', 'richiam'] } } },
+        // Wants a call back but gives no number: asking for it is right, and so is the message without it (the number is
+        // optional for take_message). Corrected after the 16-20 run, where the models did both.
+        expect: {
+            tool: 'take_message', args: { recipient: { anyOf: ['bianchi'] }, caller_name: { anyOf: ['testa'] }, message: { anyOf: ['ordine', 'richiam'] } },
+            or: { tool: null, asks: 'numero|telefono|recapito' },
+        },
     },
     {
         id: 'cambio-messaggio-trasferimento', topic: 'cambio',

@@ -116,4 +116,12 @@ describe('quality checks on short answers', () => {
         expect(checkAnswer(scenario('messaggio-senza-nome'), 'Certo. Come si chiama?', []).asks).toBe(true);
         expect(checkAnswer(scenario('messaggio-senza-nome'), 'Certo, riferirò a Giulia Verdi.', []).asks).toBe(false);
     });
+
+    it('accepts either of two right answers', () => {
+        const s = scenario('cambio-trasferimento-messaggio');
+        expect(checkAnswer(s, '', [call('take_message', { recipient: 'Marco Bianchi', caller_name: 'Franco Testa', message: 'Richiamare per l\'ordine' })]).tool).toBe(true);
+        expect(checkAnswer(s, 'A che numero la può richiamare?', [])).toMatchObject({ tool: true, asks: true });
+        expect(checkAnswer(s, 'Mi dice il messaggio esatto?', [])).toMatchObject({ tool: false });
+        expect(checkAnswer(s, '', [call('transfer_to_destination', { destination: 'commerciale' })]).tool).toBe(false);
+    });
 });

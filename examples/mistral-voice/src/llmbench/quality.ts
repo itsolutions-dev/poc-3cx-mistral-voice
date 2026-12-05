@@ -1,7 +1,7 @@
 import { firstSentenceLength } from '../engine/cascade/text.ts';
 import type { LlmToolCall } from '../engine/cascade/ports.ts';
 import { branchText, formatNow, DEFAULT_AT } from './scenarios.ts';
-import type { ArgCheck, Scenario } from './scenarios.ts';
+import type { ArgCheck, Expectation, Scenario } from './scenarios.ts';
 
 /**
  * Automatic quality checks of experiment E2. Each is true (passed), false, or null when it
@@ -68,8 +68,14 @@ export function isItalian(text: string): boolean {
 }
 
 export function checkAnswer(s: Scenario, text: string, calls: readonly LlmToolCall[]): QualityResult {
+    const first = checkOne(s, s.expect, text, calls);
+    if (s.expect.or === undefined || (first.tool && first.asks !== false)) return first;
+    const other = checkOne(s, s.expect.or, text, calls);
+    return other.tool && other.asks !== false ? other : first;
+}
+
+function checkOne(s: Scenario, e: Expectation, text: string, calls: readonly LlmToolCall[]): QualityResult {
     const notes: string[] = [];
-    const e = s.expect;
     const said = text.trim();
     // Function
     let tool: boolean;
