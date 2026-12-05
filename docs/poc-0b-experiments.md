@@ -3,7 +3,7 @@
 5 dicembre 2026, branch `claude/phase-0b-cascade`, cartella `examples/mistral-voice`. Segue `docs/poc-0b-addendum-2.md` (§ 2 e § 4) e `docs/poc-0b-session-report.md` § 0.
 Legenda: **[M]** misurato, **[D]** dedotto.
 
-> Stato: E1 completo; E2 completo per le fasce 16–20 e 21–23 di sabato 5 dicembre. Mancano la fascia del mattino feriale (programmata per lunedì 7) e il voto alla cieca.
+> Stato: E1 completo; E2 completo per le fasce 16–20 e 21–23 di sabato 5 dicembre. Voto alla cieca fatto. Manca la fascia del mattino feriale (programmata per lunedì 7).
 
 ## In breve
 
@@ -15,7 +15,8 @@ Legenda: **[M]** misurato, **[D]** dedotto.
 - **E2, modello di chat [M]:**
   - `ministral-14b-2512` è il migliore sulla qualità in entrambe le fasce: 92–94% delle risposte passano tutti i controlli, contro 75–82% di Small e 8B;
   - a velocità nessun modello stacca gli altri: le differenze sono 30–120 ms e cambiano ordine fra le fasce. Nessun modello sta sotto i 500 ms di mediana nel complesso;
-  - tutti e tre sbagliano il confronto fra ora attuale e orari («siete aperti adesso?» di sabato alle 13:15).
+  - tutti e tre sbagliano il confronto fra ora attuale e orari («siete aperti adesso?» di sabato alle 13:15);
+  - nel voto alla cieca dell'utente 14B è il più corretto (4,6 su 5) ma il meno naturale (3,5). La media dei tre voti è vicina per tutti: 14B 4,00, Small 3,97, 8B 3,73.
 - **Insieme [D]:** lato agente da 2107 a circa 1,93–1,96 s di mediana sui 29 turni dell'addendum 2. La sintesi speculativa non serve più con `80-pronta`.
 - **Default proposti per F2 [D]:** ritardo 80 ms, `endThreshold` 0,4, `minSilenceMs` 350, `endSettleMs` 50, `ministral-14b-2512`, sintesi speculativa spenta, prompt completo con lo stato di apertura già calcolato.
 
@@ -263,6 +264,28 @@ Controlli per criterio [M]:
 - **Qualità [M]:** l'ordine resta lo stesso nelle due fasce. 14B 92–94%, Small e 8B 75–82%.
 - **Errori ricorrenti nella fascia 21–23:** gli stessi della 16–20. In più, 14B sulla domanda del prezzo registra subito una richiesta di ricontatto con numero e fascia vuoti 4 volte su 5 (2 su 5 alle 16–20), invece di dire che non ha il prezzo e chiedere i dati. Su «siete aperti adesso?» 14B sbaglia 4 volte su 5, Small e 8B 5 su 5.
 
+### Valutazione alla cieca [M]
+
+- **Campione:** 10 scenari a caso della fascia 16–20, una risposta per modello in ciascuno, modelli mescolati e senza nome.
+- **Voti:** dati dall'utente il 5 dicembre, da 1 a 5 per correttezza, naturalezza e brevità.
+- **Chiave:** aperta dopo i voti (`llm-blind-2026-12-05T21-31-40-523Z`).
+
+| Modello | Correttezza | Naturalezza | Brevità | Media dei tre | Correttezza ≤ 2 |
+| --- | --- | --- | --- | --- | --- |
+| `ministral-14b-2512` | **4,6** | 3,5 | 3,9 | **4,00** | 0 |
+| `mistral-small-2603` | 4,0 | 3,7 | **4,2** | 3,97 | 1 (pausa pranzo) |
+| `ministral-8b-2512` | 4,4 | **4,0** | 2,8 | 3,73 | 1 (pausa pranzo) |
+
+**Lettura [D]:**
+- **Correttezza:** 14B è il più corretto anche per chi ascolta: nessun voto sotto 3, e l'unico 3 è su una descrizione meno precisa della segnalazione.
+- **Naturalezza:** 14B è il meno naturale. Il voto più basso (2) è la chiusura fatta solo con `termina_chiamata`, senza un saluto.
+- **Brevità:** 8B è il più prolisso (2,8); Small il più breve.
+- **Medie complessive:** sono vicine, 3,7–4,0. Con 10 risposte per modello e un solo valutatore, non separano i modelli quanto i controlli automatici sulle 300 risposte per modello.
+
+**Dove il voto umano non concorda con i controlli automatici:**
+- **Chiusura senza `termina_chiamata`:** «Grazie a lei. Arrivederci.» ha preso 5/5/5, mentre il controllo automatico la boccia perché non chiude la chiamata. Chi ascolta non vede la funzione, ma senza la funzione la telefonata resta aperta. La risposta ideale sarebbe saluto più `termina_chiamata`: va chiesta nel prompt di F2.
+- **Fascia oraria mancante:** la richiesta di ricontatto registrata senza fascia (Small) ha preso correttezza 5, mentre il controllo automatico la boccia perché il prompt chiede la fascia. Se la fascia non è indispensabile per il pilota, il prompt può smettere di chiederla, e il controllo va allineato.
+
 ### Variante: prompt di sistema accorciato, su `ministral-14b-2512` [M]
 
 Il prompt accorciato ha le stesse regole in meno parole: 1109 token contro 1289. È stato misurato 30 minuti dopo il completo, nella stessa fascia.
@@ -320,7 +343,7 @@ Nessun default di `config.yaml` è stato cambiato in questo lavoro: oggi restano
 | Ritardo di trascrizione | 160 ms | **80 ms** | Tratta 1 −95…−126 ms in tutte e tre le misure, stessi tagli prematuri. | Divergenza 8,5% contro 5,6%: provare al telefono che il modello capisca le domande come oggi. |
 | Soglie del turno | predefinite | **`endThreshold` 0,4, `minSilenceMs` 350** (`eagerEndThreshold` e `startThreshold` predefinite) | `turn.end` −257 ms, stessi tagli prematuri (1/90). | 1 segmento su 90 con parole dopo la conferma. Ripiego: soglie predefinite a 80 ms (`80-def`). |
 | `endSettleMs` | 50 | **50** | 0 ms raddoppia le parole perse dopo la conferma, 100 non aiuta. | — |
-| Modello di chat | `mistral-small-2603` | **`ministral-14b-2512`** | Il migliore sulla qualità in entrambe le fasce (92–94% delle risposte passano tutti i controlli, contro 75–82% di Small): chiude la chiamata, registra i messaggi, chiede la fascia oraria. Prima parola a voce −31…−60 ms rispetto a Small. Costo $0,08 per 1000 turni. La scelta è per la qualità, non per la velocità. | Da confermare con la fascia del mattino feriale (lunedì 7) e il voto alla cieca. Da correggere nel prompt: con il prezzo registra una richiesta con numero vuoto (6 volte su 10). |
+| Modello di chat | `mistral-small-2603` | **`ministral-14b-2512`** | Il migliore sulla qualità in entrambe le fasce (92–94% delle risposte passano tutti i controlli, contro 75–82% di Small): chiude la chiamata, registra i messaggi, chiede la fascia oraria. Prima parola a voce −31…−60 ms rispetto a Small. Costo $0,08 per 1000 turni. La scelta è per la qualità, non per la velocità. | Il voto alla cieca lo conferma sulla correttezza (4,6 contro 4,0 di Small) ma lo trova meno naturale (3,5 contro 3,7). Da confermare con la fascia del mattino feriale (lunedì 7). Da correggere nel prompt: con il prezzo registra una richiesta con numero vuoto (6 volte su 10). |
 | Sintesi speculativa | spenta | **spenta** | Con `80-pronta` non dà niente: `turn.end` arriva prima della prima parola. | Da riconsiderare solo se si resta a `80-def`. |
 | Prompt di sistema | completo | **completo** | L'accorciato perde 5 punti di qualità. | Una versione accorciata che tenga le frasi su orari e offerte va rimisurata. |
 
@@ -358,7 +381,9 @@ Le stime fatte prima delle corse di E2 ($0,11 per fascia) non contavano la cache
 
 ## Cosa serve dall'utente
 
-- **Voto alla cieca:** `examples/mistral-voice/results/llmbench/llm-blind-2026-12-05T21-31-40-523Z.md` (10 scenari della fascia 16–20, tre risposte senza nome ciascuno, tre voti per risposta: correttezza, naturalezza, brevità). La chiave è nel file `-key.json` accanto, da non aprire prima.
+- **Due decisioni per il prompt di F2,** emerse dal voto alla cieca:
+  - a fine telefonata, saluto a voce più `termina_chiamata`, oppure solo la funzione?
+  - la fascia oraria del ricontatto è indispensabile o facoltativa?
 - **Fascia del mattino feriale:** confermata, programmata sul server per lunedì 7 dicembre alle 9:30 (`results/llmbench/run-mattina.sh`, log `run-mattina.log`). Va presa e aggiunta a questo documento.
 - **Prova al telefono di `80-pronta`:** la divergenza della trascrizione (8,5%) va vista su telefonate vere prima di farne il default.
 - **Prezzo dei token in cache di Small 4**, se si vuole confrontare il costo con precisione.
