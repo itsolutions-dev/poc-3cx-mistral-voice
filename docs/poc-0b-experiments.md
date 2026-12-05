@@ -283,8 +283,8 @@ Controlli per criterio [M]:
 - **Medie complessive:** sono vicine, 3,7–4,0. Con 10 risposte per modello e un solo valutatore, non separano i modelli quanto i controlli automatici sulle 300 risposte per modello.
 
 **Dove il voto umano non concorda con i controlli automatici:**
-- **Chiusura senza `termina_chiamata`:** «Grazie a lei. Arrivederci.» ha preso 5/5/5, mentre il controllo automatico la boccia perché non chiude la chiamata. Chi ascolta non vede la funzione, ma senza la funzione la telefonata resta aperta. La risposta ideale sarebbe saluto più `termina_chiamata`: va chiesta nel prompt di F2.
-- **Fascia oraria mancante:** la richiesta di ricontatto registrata senza fascia (Small) ha preso correttezza 5, mentre il controllo automatico la boccia perché il prompt chiede la fascia. Se la fascia non è indispensabile per il pilota, il prompt può smettere di chiederla, e il controllo va allineato.
+- **Chiusura senza `termina_chiamata`:** «Grazie a lei. Arrivederci.» ha preso 5/5/5, mentre il controllo automatico la boccia perché non chiude la chiamata. Chi ascolta non vede la funzione, ma senza la funzione la telefonata resta aperta. **Deciso dall'utente (5 dicembre):** saluto a voce più `termina_chiamata`, da chiedere nel prompt di F2.
+- **Fascia oraria mancante:** la richiesta di ricontatto registrata senza fascia (Small) ha preso correttezza 5, mentre il controllo automatico la boccia perché il prompt chiede la fascia. **Deciso dall'utente (5 dicembre):** la fascia è obbligatoria. Il controllo automatico è giusto, e la risposta di Small va contata come errore.
 
 ### Variante: prompt di sistema accorciato, su `ministral-14b-2512` [M]
 
@@ -349,6 +349,11 @@ Nessun default di `config.yaml` è stato cambiato in questo lavoro: oggi restano
 
 **Da fare in F2, qualunque modello:** nessun modello confronta bene l'ora attuale con gli orari. Il prompt dovrebbe dire già calcolato «adesso la filiale è aperta / chiusa, riapre …», invece di lasciare il confronto al modello. Il sabato alle 13:15 tutti e tre hanno sbagliato 5 volte su 5.
 
+**Altre regole per il prompt di F2, decise dall'utente il 5 dicembre:**
+- **Fine telefonata:** quando il cliente saluta, l'agente saluta a voce e poi chiama `termina_chiamata`, senza chiudere in silenzio e senza lasciare la telefonata aperta.
+- **Fascia oraria obbligatoria:** per ogni richiesta di ricontatto servono numero e fascia oraria; se manca la fascia, l'agente la chiede prima di registrare. 14B la chiede quasi sempre (1–2 mancate su 5 per fascia), Small mai.
+- **Numero vuoto:** `capture_request` non va chiamata con numero o fascia vuoti. 14B lo fa con la domanda sul prezzo (6 volte su 10).
+
 ## Modifiche, commit e costi
 
 ### Codice (`examples/mistral-voice`)
@@ -381,9 +386,6 @@ Le stime fatte prima delle corse di E2 ($0,11 per fascia) non contavano la cache
 
 ## Cosa serve dall'utente
 
-- **Due decisioni per il prompt di F2,** emerse dal voto alla cieca:
-  - a fine telefonata, saluto a voce più `termina_chiamata`, oppure solo la funzione?
-  - la fascia oraria del ricontatto è indispensabile o facoltativa?
 - **Fascia del mattino feriale:** confermata, programmata sul server per lunedì 7 dicembre alle 9:30 (`results/llmbench/run-mattina.sh`, log `run-mattina.log`). Va presa e aggiunta a questo documento.
 - **Prova al telefono di `80-pronta`:** la divergenza della trascrizione (8,5%) va vista su telefonate vere prima di farne il default.
 - **Prezzo dei token in cache di Small 4**, se si vuole confrontare il costo con precisione.
