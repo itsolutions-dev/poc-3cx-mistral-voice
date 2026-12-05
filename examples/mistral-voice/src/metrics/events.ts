@@ -458,7 +458,7 @@ export interface CascadeProbeEvent {
 export interface PreflightCheckEvent {
     type: 'preflight_check';
     ts: number;
-    check: 'stt' | 'tts' | 'tts_wav' | 'llm' | 'llm_tool';
+    check: 'stt' | 'tts' | 'tts_wav' | 'tts_switch' | 'llm' | 'llm_tool';
     server: string;
     /** Which key was used: the user's own, or a service-account key. */
     key: 'user' | 'service_account';
