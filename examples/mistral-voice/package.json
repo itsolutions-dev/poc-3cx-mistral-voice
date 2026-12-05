@@ -20,6 +20,7 @@
     "analyze-turns": "tsx src/report/turns-cli.ts",
     "analyze-recording": "tsx src/recording/cli.ts",
     "replay-turns": "tsx src/replay/cli.ts",
+    "llm-bench": "tsx src/llmbench/cli.ts",
     "preflight": "tsx src/preflight/cli.ts"
   },
   "dependencies": {
