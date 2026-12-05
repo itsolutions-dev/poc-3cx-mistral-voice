@@ -121,6 +121,9 @@ export interface ModelSummary {
     n: number;
     errors: number;
     ttft: { p50: number | null; p95: number | null };
+    /** Answers that start with words (what the caller waits for) and answers that start with a function call. */
+    ttftText: { p50: number | null; p95: number | null; n: number };
+    ttftTool: { p50: number | null; n: number };
     total: { p50: number | null; p95: number | null };
     under500: number;
     /** Share of passed checks among the applicable ones, per criterion. */
@@ -143,6 +146,8 @@ export function summarizeBench(records: readonly BenchRecord[]): ModelSummary[] 
         const ok = mine.filter((r) => r.error === null);
         const ttfts = ok.map((r) => r.ttftMs).filter((v): v is number => v !== null);
         const totals = ok.map((r) => r.totalMs);
+        const textFirst = ok.filter((r) => r.firstKind === 'text').map((r) => r.ttftMs).filter((v): v is number => v !== null);
+        const toolFirst = ok.filter((r) => r.firstKind === 'tool').map((r) => r.ttftMs).filter((v): v is number => v !== null);
         const meanOf = (pick: (r: BenchRecord) => number | null): number | null => {
             const v = ok.map(pick).filter((x): x is number => x !== null);
             return v.length === 0 ? null : v.reduce((a, b) => a + b, 0) / v.length;
@@ -160,6 +165,8 @@ export function summarizeBench(records: readonly BenchRecord[]): ModelSummary[] 
         return {
             model, band, prompt, n: mine.length, errors: mine.length - ok.length,
             ttft: { p50: percentile(ttfts, 50), p95: percentile(ttfts, 95) },
+            ttftText: { p50: percentile(textFirst, 50), p95: percentile(textFirst, 95), n: textFirst.length },
+            ttftTool: { p50: percentile(toolFirst, 50), n: toolFirst.length },
             total: { p50: percentile(totals, 50), p95: percentile(totals, 95) },
             under500: ttfts.filter((v) => v < 500).length,
             quality, promptTokens: pt, completionTokens: ct, cachedTokens: cached,
@@ -174,11 +181,11 @@ const q = (x: { pass: number; of: number }): string => (x.of === 0 ? '—' : `${
 
 export function renderBench(summary: readonly ModelSummary[]): string {
     const lines = [
-        '| Modello | Fascia | Prompt | Richieste (errori) | Prima parola p50 / p95 | < 500 ms | Totale p50 / p95 | Funzione giusta | Niente inventato | Dice di non sapere | Chiede il dato | Italiano | 1ª frase < 150 | Niente offerte | Token in / out (cache) | 1ª frase p50 | $ per 1000 turni |',
-        '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
+        '| Modello | Fascia | Prompt | Richieste (errori) | Prima parola p50 / p95 | < 500 ms | Risposte a voce: prima parola p50 / p95 (n) | Funzioni: primo frammento p50 (n) | Totale p50 / p95 | Funzione giusta | Niente inventato | Dice di non sapere | Chiede il dato | Italiano | 1ª frase < 150 | Niente offerte | Token in / out (cache) | 1ª frase p50 | $ per 1000 turni |',
+        '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
     ];
     for (const s of summary) {
-        lines.push(`| \`${s.model}\` | ${s.band} | ${s.prompt} | ${s.n} (${s.errors}) | ${r0(s.ttft.p50)} / ${r0(s.ttft.p95)} | ${s.n - s.errors === 0 ? '—' : `${Math.round((100 * s.under500) / (s.n - s.errors))}%`} | ${r0(s.total.p50)} / ${r0(s.total.p95)} | ${q(s.quality.tool)} | ${q(s.quality.noInvented)} | ${q(s.quality.saysUnknown)} | ${q(s.quality.asks)} | ${q(s.quality.italian)} | ${q(s.quality.firstSentenceUnder150)} | ${q(s.quality.noHelpOffer)} | ${r0(s.promptTokens)} / ${r0(s.completionTokens)} (${s.cachedTokens === null ? '—' : r0(s.cachedTokens)}) | ${r0(s.firstSentence.p50)} | ${s.costPer1000 === null ? '—' : `$${s.costPer1000.toFixed(3)}`} |`);
+        lines.push(`| \`${s.model}\` | ${s.band} | ${s.prompt} | ${s.n} (${s.errors}) | ${r0(s.ttft.p50)} / ${r0(s.ttft.p95)} | ${s.n - s.errors === 0 ? '—' : `${Math.round((100 * s.under500) / (s.n - s.errors))}%`} | ${r0(s.ttftText.p50)} / ${r0(s.ttftText.p95)} (${s.ttftText.n}) | ${r0(s.ttftTool.p50)} (${s.ttftTool.n}) | ${r0(s.total.p50)} / ${r0(s.total.p95)} | ${q(s.quality.tool)} | ${q(s.quality.noInvented)} | ${q(s.quality.saysUnknown)} | ${q(s.quality.asks)} | ${q(s.quality.italian)} | ${q(s.quality.firstSentenceUnder150)} | ${q(s.quality.noHelpOffer)} | ${r0(s.promptTokens)} / ${r0(s.completionTokens)} (${s.cachedTokens === null ? '—' : r0(s.cachedTokens)}) | ${r0(s.firstSentence.p50)} | ${s.costPer1000 === null ? '—' : `$${s.costPer1000.toFixed(3)}`} |`);
     }
     return lines.join('\n');
 }

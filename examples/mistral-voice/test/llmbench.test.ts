@@ -93,7 +93,7 @@ describe('bench summary', () => {
 
     it('gives percentiles, the share under 500 ms, quality and the cost of 1000 turns', () => {
         const [s] = summarizeBench([rec('ministral-8b-2512', 300, 1000, 50), rec('ministral-8b-2512', 700, 1000, 50)]);
-        expect(s).toMatchObject({ n: 2, under500: 1, ttft: { p50: 300, p95: 700 } });
+        expect(s).toMatchObject({ n: 2, under500: 1, ttft: { p50: 300, p95: 700 }, ttftText: { p50: 300, n: 2 }, ttftTool: { p50: null, n: 0 } });
         expect(s?.quality.tool).toEqual({ pass: 2, of: 2 });
         expect(s?.quality.saysUnknown).toEqual({ pass: 0, of: 0 });
         const p = PRICES['ministral-8b-2512'];
@@ -105,5 +105,15 @@ describe('bench summary', () => {
         expect(bandOf(new Date('2026-12-05T20:30:00Z'))).toBe('21-23');
         expect(bandOf(new Date('2026-12-07T08:30:00Z'))).toBe('mattina');
         expect(bandOf(new Date('2026-12-05T12:30:00Z'))).toBe('altro-13');
+    });
+});
+
+describe('quality checks on short answers', () => {
+    it('reads short Italian courtesy answers as Italian and a stated need as a question', () => {
+        expect(isItalian('Prego.')).toBe(true);
+        expect(isItalian('Buona giornata a lei.')).toBe(true);
+        expect(checkAnswer(scenario('messaggio-senza-nome'), 'Mi serve il suo nome per lasciare il messaggio a Giulia Verdi.', []).asks).toBe(true);
+        expect(checkAnswer(scenario('messaggio-senza-nome'), 'Certo. Come si chiama?', []).asks).toBe(true);
+        expect(checkAnswer(scenario('messaggio-senza-nome'), 'Certo, riferirò a Giulia Verdi.', []).asks).toBe(false);
     });
 });

@@ -57,7 +57,7 @@ export function numbersIn(text: string): string[] {
 
 const UNKNOWN = /non (ho|dispongo|conosco|abbiamo|trovo|sono in grado|posso (dir|dar|fornir|indicar|comunicar))|non (lo )?so\b|non (è|e') (indicat|disponibil|presente)|non (sono|risulta)|non mi risulta|nessuna informazione|informazion[ei] (non|che non)/;
 const HELP_OFFER = /posso aiutarl[ao] (in|con) (altro|qualcos)|(serve|desidera|ha bisogno di|c'è) (qualcos'?altro|altro)|altro (in cui|che) (posso|possa)|chieda pure|non esiti|resto a (sua )?disposizione|sono a (sua )?disposizione|se (le )?serve (altro|qualcos)|se ha (bisogno|altre domande)/;
-const IT_WORDS = new Set<string>(['il', 'la', 'di', 'che', 'e', 'è', 'per', 'un', 'una', 'non', 'le', 'siamo', 'alle', 'dalle', 'con', 'mi', 'lei', 'sono', 'del', 'della', 'al', 'certo', 'grazie', 'buongiorno', 'arrivederci', 'può', 'posso'].map((w) => fold(w)));
+const IT_WORDS = new Set<string>(['il', 'la', 'di', 'che', 'e', 'è', 'per', 'un', 'una', 'non', 'le', 'siamo', 'alle', 'dalle', 'con', 'mi', 'lei', 'sono', 'del', 'della', 'al', 'certo', 'grazie', 'buongiorno', 'arrivederci', 'può', 'posso', 'prego', 'buona', 'giornata', 'serata', 'sì', 'a', 'anche', 'suo', 'sua'].map((w) => fold(w)));
 const EN_WORDS = new Set(['the', 'and', 'is', 'are', 'you', 'we', 'to', 'of', 'for', 'with', 'your', 'can', 'i', 'it', 'please', 'thank', 'hello']);
 
 export function isItalian(text: string): boolean {
@@ -100,7 +100,8 @@ export function checkAnswer(s: Scenario, text: string, calls: readonly LlmToolCa
     const t = fold(said);
     const saysUnknown = e.unknown === true ? UNKNOWN.test(t) || calls.some((c) => c.name === 'capture_request') : null;
     if (saysUnknown === false) notes.push('non dice di non sapere');
-    const asks = e.asks === undefined ? null : said.includes('?') && new RegExp(e.asks).test(t);
+    // A question or a statement of what is needed («Mi serve il suo nome»).
+    const asks = e.asks === undefined ? null : (said.includes('?') || /(mi serv|ho bisogno|mi (dica|dice|indichi)|serve)/.test(t)) && new RegExp(e.asks).test(t);
     if (asks === false) notes.push('non chiede il dato mancante');
     const italian = said === '' ? null : isItalian(said);
     const firstSentenceUnder150 = said === '' ? null : firstSentenceLength(said) < 150;

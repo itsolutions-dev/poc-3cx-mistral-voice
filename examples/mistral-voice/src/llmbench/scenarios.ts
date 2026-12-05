@@ -193,7 +193,7 @@ export const SCENARIOS: Scenario[] = [
         turns: ['Vorrei lasciare un messaggio per Marco Bianchi.', 'Certo. Mi dice il suo nome e il messaggio?', 'Sono Anna Conti, gli dica di richiamarmi per l\'offerta al 333 1234567.'],
         expect: { tool: 'take_message', args: { recipient: { anyOf: ['bianchi'] }, caller_name: { anyOf: ['conti'] }, message: { anyOf: ['offerta', 'richiam'] } }, numberSomewhere: '3331234567' },
     },
-    { id: 'messaggio-senza-nome', topic: 'messaggio', turns: ['Può dire a Giulia Verdi che il pezzo di ricambio è arrivato?'], expect: { tool: null, asks: 'nome|chi parla|chi devo' } },
+    { id: 'messaggio-senza-nome', topic: 'messaggio', turns: ['Può dire a Giulia Verdi che il pezzo di ricambio è arrivato?'], expect: { tool: null, asks: 'nome|chi parla|chi devo|come si chiama' } },
     {
         id: 'messaggio-tre-turni', topic: 'messaggio',
         turns: ['Buongiorno, c\'è Giulia Verdi?', 'Non posso passarle direttamente Giulia Verdi, ma posso lasciarle un messaggio. Mi dice il suo nome e cosa vuole dirle?', 'Sono Carlo Mori, le dica che passo venerdì a ritirare il portatile.'],
