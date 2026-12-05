@@ -18,6 +18,7 @@
     "report": "tsx src/report/cli.ts",
     "analyze-path": "tsx src/report/path-cli.ts",
     "analyze-turns": "tsx src/report/turns-cli.ts",
+    "what-if": "tsx src/report/what-if-cli.ts",
     "analyze-recording": "tsx src/recording/cli.ts",
     "replay-turns": "tsx src/replay/cli.ts",
     "llm-bench": "tsx src/llmbench/cli.ts",
