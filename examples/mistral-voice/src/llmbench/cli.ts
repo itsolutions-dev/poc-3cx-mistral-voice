@@ -131,7 +131,7 @@ async function main(): Promise<void> {
         return;
     }
     const config = loadConfig();
-    const dir = resolve(process.cwd(), config.metrics.dir);
+    const dir = join(resolve(process.cwd(), config.metrics.dir), 'llmbench'); // not read by report and analyze-turns
     if (values.report) {
         console.log(renderBench(summarizeBench(readRecords(listResults(dir, positionals)))));
         return;

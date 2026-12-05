@@ -274,7 +274,7 @@ async function main(): Promise<void> {
     if (values['dry-run']) return;
 
     const apiKey = requireSecret('MISTRAL_API_KEY');
-    const dir = resolve(cwd, config.metrics.dir);
+    const dir = join(resolve(cwd, config.metrics.dir), 'replay'); // not read by report and analyze-turns
     mkdirSync(dir, { recursive: true });
     const out = join(dir, `replay-${new Date().toISOString().replace(/[:.]/g, '-')}.jsonl`);
     const write = (o: Record<string, unknown>): void => appendFileSync(out, `${JSON.stringify(o)}\n`, 'utf-8');
