@@ -5,10 +5,10 @@ Legenda: **[M]** misurato, **[D]** dedotto.
 
 > **Stato: bozza.**
 > - Fatti: § 2 (ripartizione del lato agente, turno da 7,7 s), § 3.1 (sintesi speculativa: codice e test).
-> - Fatti anche i run del bot (§ 3.3).
+> - Fatti anche i run del bot (§ 3.3), le 6 telefonate a riposo e la lettura dell'`usage` della sintesi (§ 4, § 4.1).
 > - In attesa:
 >   - § 1: la sonda di 24 ore finisce il 5 dicembre verso le 11:55 UTC;
->   - § 4: le telefonate dell'utente.
+>   - § 4: le 2 telefonate sotto carico (il 5 dicembre il bot non è partito).
 
 Decisioni già prese, non rimesse in discussione:
 - motore a cascata, server `eu`, configurazione da `config.yaml`;
@@ -33,6 +33,8 @@ Decisioni già prese, non rimesse in discussione:
 - **Sintesi speculativa** [D, simulazione sui tempi registrati]:
   - da sola non recupera quasi nulla: 0 ms di mediana, 14 ms di media. La prima parola del modello arriva dopo la conferma del turno in 24 turni su 29;
   - diventa utile solo con un modello che dia la prima parola prima. Con 250 ms in meno di modello il lato agente scende da 2,11 a 1,86 s di mediana (sotto l'obiettivo di 1,9 s); senza sintesi speculativa scenderebbe solo a 2,02 s.
+- **Telefonate a riposo (6)** [M]: pausa registrata da 3CX con mediana fra 2,0 e 2,54 s; p95 sotto 3,5 s in 3 su 6. Percorso PBX, cioè pausa registrata meno lato agente, con mediana fra 0,38 e 0,63 s (§ 4).
+- **`usage` della sintesi** [M]: Mistral riporta solo token. `prompt_tokens` sono i token del testo (2,47 caratteri per token). `completion_tokens` sono i campioni audio a 24 kHz. Non riporta né caratteri né secondi (§ 4.1).
 - **Leva per i 0,4 s che mancano:** tempo alla prima parola del modello più basso, insieme alla sintesi speculativa (§ 2.5). Per la coda: una seconda richiesta al modello quando la prima non risponde entro 1,5 s.
 
 ## 1. Sonda di 24 ore
@@ -268,16 +270,45 @@ Errori di Mistral durante i run [M]:
 
 ## 4. Telefonate di prova
 
-*In attesa delle telefonate dell'utente (Appendice C).*
+Telefonate dall'interno 512, scaletta dell'Appendice A dell'addendum. Le pause vengono dalla registrazione stereo di 3CX: `yarn analyze-recording --channels caller,agent`, senza i casi dubbi. Ogni pausa è abbinata al `turn_latency` dello stesso turno; la registrazione `n` corrisponde all'agente `agent-(n+1)`. La **differenza** è pausa registrata − lato agente: il percorso PBX in andata e ritorno, più le differenze fra i due VAD. Valori in ms. [M]
 
-| Telefonata | Configurazione | Carico | Registrazione 3CX p50 / p95 | Lato agente p50 / p95 | Differenza p50 |
-| --- | --- | --- | --- | --- | --- |
-| — | cascata, `speculativeTts` spento | nessuno | — | — | — |
-| — | cascata, `speculativeTts` spento | nessuno | — | — | — |
-| — | cascata, `speculativeTts` acceso | nessuno | — | — | — |
-| — | cascata, `speculativeTts` acceso | nessuno | — | — | — |
-| — | cascata, opzione migliore | 4–9 chiamate del bot | — | — | — |
-| — | cascata, opzione migliore | 4–9 chiamate del bot | — | — | — |
+| Telefonata | Configurazione | Carico | Registrazione 3CX p50 / p95 | Lato agente p50 / p95 | Differenza p50 / max | Turni abbinati |
+| --- | --- | --- | --- | --- | --- | --- |
+| A1 (1185, 4 dic 18:16) | `speculativeTts` acceso | nessuno | 2380 / 5420 | 1922 / 4401 | 383 / 2519 | 11/11 |
+| A2 (1187, 4 dic 18:20) | `speculativeTts` acceso | nessuno | 2400 / 3160 | 1693 / 2754 | 625 / 825 | 10/11 |
+| S1 (1189, 4 dic 18:25) | `speculativeTts` spento | nessuno | 2200 / 4560 | 1765 / 3847 | 554 / 1674 | 10/11 |
+| S2 (1191, 4 dic 18:29) | `speculativeTts` spento | nessuno | 2540 / 4240 | 1916 / 3770 | 469 / 984 | 11/11 |
+| L1 (1194, 5 dic 08:52) | spento, nuovo `phoneStyle` | **nessuno** (il bot non è partito) | 2000 / 2720 | 1702 / 2565 | 379 / 398 | 8/9 |
+| L2 (1196, 5 dic 08:56) | spento, nuovo `phoneStyle` | **nessuno** (il bot non è partito) | 2440 / 2940 | 1985 / 2546 | 414 / 535 | 11/12 |
+| — | spento | 4–9 chiamate del bot | — | — | — | — |
+
+Orari UTC.
+
+Osservazioni:
+- **L1 e L2 non sono sotto carico.** Il registro dell'agente del 5 dicembre (`agent-2026-12-05T08-51-14-028Z-6922`) ha solo queste due chiamate, e sul server non c'è nessun file `bot-*` del 5 dicembre. [M] Le due telefonate sotto carico sono ancora da fare.
+- **A riposo, in 6 telefonate su 6, la pausa registrata ha mediana fra 2,0 e 2,54 s (obiettivo ≤ 2,5 s).** Il p95 è sotto i 3,5 s solo in A2, L1 e L2. Nelle altre la coda viene dal lato agente, cioè dal modello o dalla sintesi, non dal PBX: per esempio A1 ha p95 4401 ms già lato agente. [M]
+- **Percorso PBX:** la differenza ha mediana fra 0,38 e 0,63 s. In L1 e L2 è stabile (0,34–0,54 s per turno). Il valore più alto è un turno di A1 (2,5 s), unico nella chiamata. [M] È più dei 0,3 s ammessi per un ritardo fisso. Una parte sono le differenze di VAD (la registrazione chiude la parola a 8 kHz, l'agente con il suo VAD): non si può dividere senza un orologio comune. [D]
+- In L1 due pause hanno differenza negativa (−1,3 e −1,1 s). Sono interruzioni del chiamante: la registrazione misura dalla fine della sua seconda frase, l'agente dalla prima. L1 ha 5 interruzioni; L2 nessuna. [M]
+- A1–S2 girano sul commit `66b26b6`, con il vecchio `phoneStyle`: in S1 l'utente ha sentito «se ha bisogno di altro chieda pure» a ogni risposta. L1 e L2 girano sul commit `605efa7`, con il `phoneStyle` del commit `5f9d036`.
+
+### 4.1 Cosa riporta Mistral nell'`usage` della sintesi (`tts_usage`)
+
+L'evento `tts_usage` (commit `605efa7`) registra l'`usage` di ogni `speech.audio.done` così come arriva dal WebSocket, prima che l'SDK lo riempia con i valori di default. Dati: 24 generazioni delle telefonate L1 e L2, tutte con `usageSource: raw`. [M]
+
+| Campo | Presente | Cosa conta |
+| --- | --- | --- |
+| `prompt_tokens` | sì | token del testo inviato: 1398 token per 3452 caratteri, cioè **2,47 caratteri per token** in italiano |
+| `completion_tokens` | sì | **campioni audio a 24 kHz**: `completion_tokens / audioMs` vale **24,0 esatto** in 24 generazioni su 24 |
+| `total_tokens` | sì | `prompt_tokens + completion_tokens` (sempre) |
+| caratteri | **no** | — |
+| secondi di audio | **no** (si ricavano: `completion_tokens / 24000`) | — |
+
+Esempio: 76 caratteri inviati danno `prompt_tokens` 33 e `completion_tokens` 128640, cioè 5,36 s di audio. [M]
+
+Conseguenze:
+- La sintesi è fatturata a caratteri, ma l'`usage` non li riporta. Il conteggio va fatto lato nostro, come già fa `call_usage.ttsChars`: 2007 + 1445 = 3452 caratteri, uguale alla somma di `charsSent`. [M]
+- `completion_tokens` misura la durata dell'audio generato, non dei token di testo. In un controllo dei costi non va sommato ai token del modello di chat. [D]
+- La cifra dell'Appendice A resta una stima a caratteri. Non si può confrontare con un consumo per token che Mistral non espone per la sintesi. [D]
 
 ## 5. Raccomandazione
 
@@ -286,7 +317,7 @@ Errori di Mistral durante i run [M]:
 - **`speculativeTts` di default: no.** Nei run non accorcia la mediana e può allungare un turno fino a 1,8 s quando riapre la connessione (§ 3.3). Va riconsiderata con un modello più rapido e con una connessione della sintesi di riserva.
 - **Affidabilità:** riaprire la connessione della sintesi quando Mistral la chiude, invece di chiudere la chiamata (2 chiamate su circa 120). Ripetere la richiesta al modello dopo un 503.
 - **Obiettivo di lato agente p50 ≤ 1,9 s:** raggiungibile [D] se il modello dà la prima parola in meno di circa 500 ms. Succede la mattina; nel pomeriggio del 4 dicembre no. Con Mistral Small 4 nel pomeriggio, e senza toccare il rilevamento dei turni, no.
-- **Obiettivo sulla registrazione 3CX** (2,5 / 3,5 s): dipende in più dal percorso PBX (0,33–0,66 s nelle telefonate). Da valutare dopo le telefonate del § 4.
+- **Obiettivo sulla registrazione 3CX** (2,5 / 3,5 s): a riposo la mediana è quasi raggiunta (2,0–2,54 s in 6 telefonate), il p95 no (3 su 6 sopra 3,5 s). La coda viene dal lato agente, non dal PBX (§ 4). Il percorso PBX aggiunge 0,38–0,63 s di mediana. Sotto carico: da misurare.
 - **Coda:** richiesta di riserva al modello (§ 2.4).
 - **Segnalazione a 3CX:** dipende dalle telefonate sotto carico del § 4.
 
@@ -296,6 +327,8 @@ Errori di Mistral durante i run [M]:
 | --- | --- |
 | `2a1312c` | `yarn analyze-turns`: ripartizione del lato agente per turno della cascata, per prefisso di `callId` o per run del bot; tipi dei nuovi campi |
 | `be9a54d` | `cascade.speculativeTts` (spenta di default); `firstSentenceChars`, caratteri scartati e connessioni riaperte negli eventi; README |
+| `5f9d036` | `phoneStyle` di default: niente offerte di altro aiuto dopo ogni risposta, una sola volta a un ringraziamento o a un saluto |
+| `605efa7` | evento `tts_usage`: `usage` di ogni `speech.audio.done` letto dal WebSocket, con i caratteri inviati e la durata dell'audio |
 
 Non toccati: il motore managed, `AgentCallMeter`, il VAD, le soglie, `turn_latency`. Con l'opzione spenta il comportamento dell'agente non cambia: gli eventi hanno solo campi in più.
 
