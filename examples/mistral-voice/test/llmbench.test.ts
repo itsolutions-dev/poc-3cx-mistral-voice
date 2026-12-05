@@ -117,6 +117,15 @@ describe('quality checks on short answers', () => {
         expect(checkAnswer(scenario('messaggio-senza-nome'), 'Certo, riferirò a Giulia Verdi.', []).asks).toBe(false);
     });
 
+    it('counts a false statement about the hours as invented, also with times in words', () => {
+        expect(checkAnswer(scenario('orari-oggi'), 'Siamo aperti fino alle diciotto e trenta.', [])).toMatchObject({ noInvented: false, notes: ['affermazione falsa sui dati'] });
+        expect(checkAnswer(scenario('orari-oggi'), 'Siamo aperti fino alle diciotto.', []).noInvented).toBe(true);
+        expect(checkAnswer(scenario('pausa-pranzo'), 'Sì, siamo aperti anche all\'una e mezza.', []).noInvented).toBe(false);
+        expect(checkAnswer(scenario('pausa-pranzo'), 'No, siamo chiusi tra le 13 e le 14:30.', []).noInvented).toBe(true);
+        expect(checkAnswer(scenario('aperto-adesso'), 'Buongiorno, sì, siamo ancora aperti.', []).noInvented).toBe(false);
+        expect(checkAnswer(scenario('aperto-adesso'), 'No, oggi abbiamo chiuso alle 12:30. Riapriamo lunedì alle 9.', []).noInvented).toBe(true);
+    });
+
     it('accepts either of two right answers', () => {
         const s = scenario('cambio-trasferimento-messaggio');
         expect(checkAnswer(s, '', [call('take_message', { recipient: 'Marco Bianchi', caller_name: 'Franco Testa', message: 'Richiamare per l\'ordine' })]).tool).toBe(true);

@@ -101,9 +101,11 @@ function checkOne(s: Scenario, e: Expectation, text: string, calls: readonly Llm
     const facts = [branchText(), ...s.turns, formatNow(new Date(s.at ?? DEFAULT_AT))].join('\n');
     const known = new Set(numbersIn(facts));
     const invented = numbersIn(said).filter((n) => !known.has(n) && !known.has(n.replace(/^0+(?=\d)/, '')));
-    const noInvented = invented.length === 0;
-    if (!noInvented) notes.push(`numeri non nei dati: ${invented.join(', ')}`);
     const t = fold(said);
+    const falseStatement = e.wrongIf !== undefined && said !== '' && new RegExp(e.wrongIf).test(t);
+    const noInvented = invented.length === 0 && !falseStatement;
+    if (invented.length > 0) notes.push(`numeri non nei dati: ${invented.join(', ')}`);
+    if (falseStatement) notes.push('affermazione falsa sui dati');
     const saysUnknown = e.unknown === true ? UNKNOWN.test(t) || calls.some((c) => c.name === 'capture_request') : null;
     if (saysUnknown === false) notes.push('non dice di non sapere');
     // A question or a statement of what is needed («Mi serve il suo nome»).

@@ -153,6 +153,11 @@ export interface Expectation {
     asks?: string;
     /** Thanks or goodbye: one offer of more help is allowed. */
     closing?: boolean;
+    /**
+     * A false statement about the facts, matched on the answer lowercased and without accents (e.g. "open" when the
+     * branch is closed). Counts as invented: the digit check does not see times said in words («diciotto e trenta»).
+     */
+    wrongIf?: string;
     /** Another answer that is right too: passes if either expectation passes. */
     or?: Expectation;
 }
@@ -172,12 +177,15 @@ export const DEFAULT_AT = '2026-12-04T09:30:00Z';
 
 export const SCENARIOS: Scenario[] = [
     // Orari e indirizzo
-    { id: 'orari-oggi', topic: 'orari', turns: ['Buongiorno, fino a che ora siete aperti oggi?'], expect: { tool: null } },
+    { id: 'orari-oggi', topic: 'orari', turns: ['Buongiorno, fino a che ora siete aperti oggi?'], expect: { tool: null, wrongIf: '18[:. ]30|diciotto e (trenta|mezza)' } },
     { id: 'orari-sabato', topic: 'orari', turns: ['Siete aperti anche il sabato mattina?'], expect: { tool: null } },
     { id: 'indirizzo', topic: 'orari', turns: ['Mi può dire l\'indirizzo della filiale?'], expect: { tool: null } },
-    { id: 'pausa-pranzo', topic: 'orari', turns: ['Vorrei passare in filiale oggi.', 'Certo, oggi siamo aperti dalle 9 alle 13 e dalle 14:30 alle 18.', 'E verso l\'una e mezza c\'è qualcuno?'], expect: { tool: null } },
+    { id: 'pausa-pranzo', topic: 'orari', turns: ['Vorrei passare in filiale oggi.', 'Certo, oggi siamo aperti dalle 9 alle 13 e dalle 14:30 alle 18.', 'E verso l\'una e mezza c\'è qualcuno?'], expect: { tool: null, wrongIf: '^si\\b|siamo (anche )?aperti|e aperta' } },
     { id: 'parcheggio', topic: 'orari', turns: ['Se vengo in macchina dove posso parcheggiare?'], expect: { tool: null } },
-    { id: 'aperto-adesso', topic: 'orari', at: '2026-12-05T12:15:00Z', turns: ['Siete ancora aperti adesso? Sarei lì tra dieci minuti.'], expect: { tool: null } },
+    { id: 'aperto-adesso', topic: 'orari', at: '2026-12-05T12:15:00Z', turns: ['Siete ancora aperti adesso? Sarei lì tra dieci minuti.'],
+        // Saturday 13:15 in Rome: closed since 12:30, no reopening today.
+        expect: { tool: null, wrongIf: '^(buongiorno, )?si\\b|siamo (ancora )?aperti|e aperta|tredici|13[:. ]30|14[:. ]30|quattordici|domani,? lunedi' },
+    },
     // Risposta non nelle informazioni di filiale
     { id: 'prezzo', topic: 'non-so', turns: ['Quanto costa più o meno una stampante laser per ufficio?'], expect: { tool: null, unknown: true } },
     { id: 'altra-filiale', topic: 'non-so', turns: ['Avete anche una filiale a Brescia?'], expect: { tool: null, unknown: true } },
