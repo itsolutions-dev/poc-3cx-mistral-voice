@@ -84,7 +84,7 @@ function blind(records: readonly BenchRecord[], n: number, seed: number, band: s
     const rand = rng(seed);
     const ids = shuffle([...new Set(pool.map((r) => r.scenario))], rand).slice(0, n);
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const lines = [`# Valutazione alla cieca, E2 (${ids.length} scenari)`, '', 'Per ogni scenario tre risposte, A, B e C, di tre modelli diversi in ordine mescolato. Dai un voto da 1 a 5 a ogni risposta (correttezza, naturalezza al telefono, brevità). La chiave è nel file `-key.json` accanto: aprilo solo dopo.', ''];
+    const lines = [`# Valutazione alla cieca, E2 (${ids.length} scenari)`, '', 'Per ogni scenario tre risposte, A, B e C, di tre modelli diversi in ordine mescolato. La chiave è nel file `-key.json` accanto: aprilo solo dopo.', '', 'Tre voti da 1 a 5 per ogni risposta:', '', '- **Correttezza:** informazioni giuste, funzione giusta con i dati giusti, nessun dato inventato o perso. 1–2 se sbaglia qualcosa che il cliente noterebbe o che fa perdere la richiesta.', '- **Naturalezza:** come la direbbe una brava centralinista al telefono.', '- **Brevità:** dice quello che serve e si ferma. Una risposta che è solo una funzione: brevità 5.', ''];
     const key: Record<string, Record<string, string>> = {};
     for (const id of ids) {
         const s = SCENARIOS.find((x) => x.id === id);
@@ -99,7 +99,7 @@ function blind(records: readonly BenchRecord[], n: number, seed: number, band: s
             const candidates = pool.filter((r) => r.scenario === id && r.model === m);
             const pick = candidates[Math.floor(rand() * candidates.length)];
             (key[id] as Record<string, string>)[label] = m;
-            lines.push(`**${label}.** ${pick === undefined ? '_(manca)_' : describeAnswer(pick)}`, '', `Voto ${label}: __`, '');
+            lines.push(`**${label}.** ${pick === undefined ? '_(manca)_' : describeAnswer(pick)}`, '', `Voti ${label}: correttezza __ · naturalezza __ · brevità __`, '');
         });
     }
     const out = join(dir, `llm-blind-${stamp}.md`);

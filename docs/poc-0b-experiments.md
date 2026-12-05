@@ -358,7 +358,7 @@ Le stime fatte prima delle corse di E2 ($0,11 per fascia) non contavano la cache
 
 ## Cosa serve dall'utente
 
-- **Voto alla cieca:** `examples/mistral-voice/results/llmbench/llm-blind-2026-12-05T16-21-04-717Z.md` (10 scenari della fascia 16–20, tre risposte senza nome ciascuno). La chiave è nel file `-key.json` accanto, da non aprire prima.
+- **Voto alla cieca:** `examples/mistral-voice/results/llmbench/llm-blind-2026-12-05T21-31-40-523Z.md` (10 scenari della fascia 16–20, tre risposte senza nome ciascuno, tre voti per risposta: correttezza, naturalezza, brevità). La chiave è nel file `-key.json` accanto, da non aprire prima.
 - **Fascia del mattino feriale:** confermata, programmata sul server per lunedì 7 dicembre alle 9:30 (`results/llmbench/run-mattina.sh`, log `run-mattina.log`). Va presa e aggiunta a questo documento.
 - **Prova al telefono di `80-pronta`:** la divergenza della trascrizione (8,5%) va vista su telefonate vere prima di farne il default.
 - **Prezzo dei token in cache di Small 4**, se si vuole confrontare il costo con precisione.
