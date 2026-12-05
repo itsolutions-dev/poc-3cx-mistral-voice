@@ -105,6 +105,58 @@ Caller ── 3CX ── bridge ─┬─ realtime transcription (WebSocket, 16 
 - No WebRTC and no LiveKit native threads. The 10-session limit is on voice sessions, which this
   engine does not open; per-model rate limits still apply and are measured in the runs.
 
+### Phase 0c: more than one language (cascade only, off by default)
+
+With `cascade.languages.enabled: [it, en]` the agent answers a caller who speaks another language in
+that language, with that language's voice. With one language (the default) nothing changes.
+
+- **Language of the conversation.** Voxtral realtime sends no `transcription.language` event (8 sessions,
+  2026-12-05) and `transcription.done.language` is null, so each confirmed caller turn is estimated
+  locally from its function words (`src/engine/cascade/language.ts`; it and en have word lists).
+  English terms in an Italian sentence ("email", "password", "home banking", "IBAN", a name) are not
+  function words and do not count. The language switches with hysteresis (`languages.switch`): one turn
+  of at least `minWords` (4) words with a clear margin, or `consecutiveTurns` (2) turns in a row of at
+  least `minWordsConsecutive` (2) words. "Yes" or "ok" alone never switch; turns without function words
+  are neutral. The welcome message is always in `languages.default`.
+- **One decision drives text and voice.** The conversation language is written at the end of the system
+  prompt ("Lingua della conversazione: inglese (en). Rispondi in inglese.") after `languages.instruction`,
+  which also says that function arguments stay in Italian (the branch reads them) and that the callback
+  number and time are reported as the caller says them. The same language picks the voice
+  (`cascade.tts.voices`, else `mistral.tts.voiceId`), so voice and text agree by construction;
+  `cascade_turn.replyLanguage` checks it afterwards on the reply text.
+- **Voice change.** The voice changes between two replies, never inside one: when a reply in another
+  language has its first text, the speech connection is replaced. With `languages.preopenVoice` (default)
+  the new voice is opened in advance when a switch is decided on the eager end, or when one more turn
+  would switch; the connection is dropped if the switch fades. `voice_switch` reports whether it was
+  opened in advance, the connection time and how long the reply waited.
+- **Fixed phrases** per language in `cascade.phrases` (`idlePrompt`, `idleGoodbye`, `goodbye`, `filler`).
+  A missing translation falls back to the Italian phrase, said with the Italian voice; inside a reply the
+  voice cannot change, so an untranslated filler is left out (the untranslated goodbye of `endCall` is
+  the one exception: translate it).
+- `cascade.takeMessage` (off): a `take_message` function (nome, telefono, fascia_oraria, messaggio) that
+  only answers `{"esito":"messaggio registrato"}`, to check on a call that arguments arrive in Italian.
+- **Transcription language.** `mistral.stt.language: auto` omits the language (the model detects it);
+  only for the cascade engine. On the preflight of 2026-12-05 auto gave the same words but 5 times more
+  `turn.resume` on Italian prompts, and a fixed `it` still transcribed English correctly. With a fixed
+  language, `languages.reopenStt` (default) opens a transcription stream in the new language when the
+  conversation switches, next to the current one, and moves the caller audio to it once it is ready and
+  the caller is between turns (`stt_switch`: connection time, wait). The caller is never left without
+  transcription while it opens (WebSocket p95 2.4–2.7 s on the 24 h probe).
+
+```yaml
+mistral:
+  stt: { language: it }        # fixed; reopened in English when the conversation switches
+cascade:
+  languages: { enabled: [it, en], default: it }
+  tts:
+    voices: { en: 01a0f6db-3084-701a-b61c-b6b755947e7f }   # Margaret (en_us)
+  phrases:
+    en: { idlePrompt: Are you still there?, idleGoodbye: "I can't hear you anymore, I'll end the call. Goodbye.", goodbye: Goodbye., filler: "One moment, let me check." }
+  takeMessage: { enabled: true }
+```
+
+Also change "Rispondi in italiano" in `mistral.instructions`: the language line wins, but the two disagree.
+
 Extra events in the agent's JSONL (not yet in `yarn report`):
 
 | Event | What for |
@@ -115,6 +167,11 @@ Extra events in the agent's JSONL (not yet in `yarn report`):
 | `stt_trace` | only with `cascade.traceStt: true`: each transcription event, kind and length (never the text) |
 | `preflight_check` | `yarn preflight` only: one endpoint check (server, model, timings, formats) |
 | `session_ready` | `initMs` = transcription socket, `connectMs` = speech socket, `engine: cascade` |
+| `language_detected` | more than one language: per caller turn, estimated language, words, margin, conversation language, candidate (never the text) |
+| `language_switch` | the conversation language changed: from, to, turn, reason (`long_turn`, `consecutive`) |
+| `voice_switch` | the voice changed: opened in advance or not, connection time, reply wait, turn end → first audio |
+| `function_call` | every function the model calls: per argument, characters and estimated language (never the text) |
+| `stt_switch` | the transcription stream was reopened in the conversation language: connection time, wait for the caller to stop |
 
 Runs for phase 0b (agent on the Linux server, bot on an always-on host, one agent per Client ID):
 
@@ -133,7 +190,12 @@ and writes `results/preflight-*.jsonl` (measurements only, transcripts are compa
 ```bash
 yarn preflight                                   # transcription 16 and 8 kHz, speech, chat; eu and global
 yarn preflight --only stt --prompt contatti.wav  # one part, another prompt
+# phase 0c: prompts generated with yarn make-prompts; fixed it against auto, 3 times, 100 ms chunks
+yarn preflight --servers eu --rates 16000 --only stt,tts_switch --languages it,auto --stt-reps 3 --chunk-ms 100 --prompts orari.wav,it-email.wav,en-orari.wav,en-yes.wav --voice <english voice id>
 ```
+
+`yarn make-prompts` writes the multilingual prompts (`en-*.wav`, `it-*.wav`, `seq-*.wav`: REST speech
+converted to 8 kHz 16-bit; ~350 characters) and voice samples to listen to under `recordings/voices-0c/`.
 
 Checked on 2026-12-03 (3 prompts, both servers): transcription accepts 16 and 8 kHz PCM with the same
 words and sends `turn.start`, `turn.eager_end`, `turn.resume` and `turn.end`; Lorenzo is accepted by
@@ -241,6 +303,8 @@ yarn analyze-path [--run <runId>] [--csv ./results]
 # -> first audio -> first frame to 3CX; calls by callId prefix or by bot run
 yarn analyze-turns --call agent-1163,agent-1144 [--each] [--turns]
 yarn analyze-turns --run <runId>[,<runId>]
+# Phase 0c: one row per turn with estimated language, reply language, language and voice switches
+yarn analyze-turns --call agent-1163 --languages
 # Latency perceived on a real phone: pauses between turns in a call recording (WAV, any rate)
 yarn analyze-recording recording.wav --expect 10
 ```

@@ -29,7 +29,7 @@ mistral:
     model: voxtral-mini-tts-3
   stt:
     model: voxtral-mini-transcribe-realtime-3
-    language: it
+    language: it             # auto = omitted, the model detects the language (cascade engine only)
   allowInterruptions: true
 
 # Used only with engine: cascade. Instructions, welcome message, voice, language and
@@ -65,6 +65,16 @@ cascade:
     # model: voxtral-mini-tts-3   # defaults to mistral.tts.model
     sampleRate: 24000          # raw float32 PCM rate of the realtime speech endpoint (verified 2026-12-03)
     streamingMode: responsive
+    # voices: { en: <voice id> }   # phase 0c: voice per language; missing language = mistral.tts.voiceId
+  # Phase 0c, more than one language (off with one language). See README "Phase 0c".
+  # languages:
+  #   enabled: [it, en]          # first turn in another language with >= 4 words switches, or 2 short turns in a row
+  #   default: it                # welcome message and starting language
+  #   preopenVoice: true         # open the new voice before the reply needs it
+  #   reopenStt: true            # with a fixed mistral.stt.language: reopen transcription in the new language
+  # phrases:                     # missing phrase = the Italian one, with the Italian voice
+  #   en: { idlePrompt: "Are you still there?", idleGoodbye: "I can't hear you anymore, I'll end the call. Goodbye.", goodbye: "Goodbye.", filler: "One moment, let me check." }
+  # takeMessage: { enabled: true }   # take_message function: records only the language and length of each argument
   fakeTool:                    # a function with a fixed delay, to measure a turn with a tool call
     enabled: false
     delayMs: 300
