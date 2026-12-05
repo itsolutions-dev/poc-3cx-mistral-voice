@@ -4,7 +4,7 @@ Addendum a `docs/poc-0b-report.md`, 4 dicembre 2026.
 Branch `claude/phase-0b-cascade` (non pushato), cartella `examples/mistral-voice`.
 Legenda: **[M]** misurato, **[D]** dedotto.
 
-> **Stato: bozza.** Run di carico (§ 2) e telefonate (§ 3) sono fatti. La sonda di 24 ore (§ 4) è in corso fino al 5 dicembre verso le 11:55 UTC: la sua tabella è vuota (`—`).
+> **Stato: completo.** Run di carico (§ 2), telefonate (§ 3) e sonda di 24 ore (§ 4.2, finita il 5 dicembre alle 11:55 UTC). Il seguito è in `docs/poc-0b-addendum-2.md`.
 
 Decisioni già prese, non rimesse in discussione: motore a cascata, server `eu`, configurazione da `config.yaml`, ritardo di trascrizione 160 ms, attesa a fine turno 50 ms.
 
@@ -182,11 +182,13 @@ Per ogni passo si registrano un evento `cascade_probe`, l'esito, il tempo e il c
 
 ### 4.2 Risultati
 
+Dal 4 dicembre alle 11:55 al 5 dicembre alle 11:51 UTC, 288 giri. Giri completi riusciti: 283/288 (98,26%). [M] Dettaglio, attribuzione degli errori e andamento nella giornata: `docs/poc-0b-addendum-2.md` § 1.
+
 | Servizio | Riuscite | Tempo p50 / p95 | Errori |
 | --- | --- | --- | --- |
-| Trascrizione (fine parlato → `turn.end`) | — | — | — |
-| Chat (prima parola) | — | — | — |
-| Sintesi (primo audio) | — | — | — |
+| Trascrizione (fine parlato → `turn.end`) | 287/288 (99,65%) | 1042 / 1154 ms | 1, connessione rifiutata (5 dic 02:35): Mistral |
+| Chat (prima parola) | 286/288 (99,31%) | 415 / 938 ms | 2 × `http_503` (4 dic 20:45, 23:30): Mistral |
+| Sintesi (primo audio) | 286/288 (99,31%) | 527 / 1341 ms | `http_503` (4 dic 17:45) e `timeout` (4 dic 21:16): Mistral |
 
 ### 4.3 Costo stimato [D]
 

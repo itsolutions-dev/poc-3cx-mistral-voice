@@ -1,8 +1,80 @@
-# Report di sessione: chiusura del prototipo fase 0b (4 dicembre 2026)
+# Report di sessione: chiusura del prototipo fase 0b (4–5 dicembre 2026)
 
-Per l'agente orchestratore. Repository `itsolutions-dev/poc-3cx-mistral-voice`, branch `claude/phase-0b-cascade` (17 commit, **non pushati**), cartella `examples/mistral-voice`. Documento di riferimento con tutti i dettagli: `docs/poc-0b-addendum.md`.
+Per l'agente orchestratore. Repository `itsolutions-dev/poc-3cx-mistral-voice`, branch `claude/phase-0b-cascade` (pushato), cartella `examples/mistral-voice`.
+
+Documenti di riferimento:
+- `docs/poc-0b-addendum.md`: prima tornata, fino al 4 dicembre pomeriggio. È riassunta nelle sezioni 1–6 di questo report;
+- `docs/poc-0b-addendum-2.md`: ultima tornata, 4 sera – 5 dicembre. È riassunta nella sezione 0.
 
 Legenda: **[M]** misurato, **[D]** dedotto.
+
+## 0. Ultima tornata (4 sera – 5 dicembre): affidabilità, dove va il tempo, sintesi speculativa
+
+### 0.1 Stato
+
+| Punto del brief | Stato |
+| --- | --- |
+| 1. Sonda di 24 ore, report, addendum § 4.2 | **Fatto**: 283/288 giri completi, 5 errori, tutti di Mistral |
+| 2. Ripartizione del lato agente per turno, turno da 7,7 s, leva per 0,4 s | **Fatto** (`yarn analyze-turns`) |
+| 3. `cascade.speculativeTts`, eventi, test, run del bot 1 e 5 × 180 s | **Fatto**; spenta di default |
+| 4. Telefonate dal 512: 2 con l'opzione spenta, 2 accesa, 2 sotto carico | **Fatto**; più 2 a riposo con il nuovo `phoneStyle` |
+| Fuori brief, chiesto dall'utente: niente offerte di aiuto a ogni risposta | **Fatto** (`5f9d036`); l'utente conferma che sono sparite |
+| Fuori brief, chiesto dall'utente: `usage` grezzo della sintesi | **Fatto** (`605efa7`, evento `tts_usage`) |
+
+### 0.2 Esiti principali
+
+- **Lato agente nelle telefonate, 2,1 s di mediana**, ripartiti così [M]:
+  - 0,69 s dalla fine del parlato all'ultimo `eager_end`;
+  - 0,47 s fino a `turn.end`;
+  - 0,29 s fino alla prima parola del modello;
+  - 0,64 s fino al primo audio della sintesi.
+- **Le telefonate costano circa 0,37 s più del bot** [M]. La causa è `turn.resume`: Voxtral annuncia la fine del turno, la ritira e la riannuncia in 25 turni su 29.
+- **Turno da 7,7 s:** una sola richiesta al modello Mistral con 6,1 s alla prima parola [D, forte]. Succede in 2 turni su 993.
+- **Sintesi speculativa:** non accorcia la mediana, perché la prima parola del modello arriva quasi sempre dopo la conferma del turno. Una riapertura della connessione dopo uno scarto ha allungato un turno di 1,8 s [M]. **Non di default.** Diventa utile solo con un modello più rapido (simulazione: p50 1,86 s con 250 ms in meno di modello) [D].
+- **Telefonate, pausa registrata da 3CX** [M]:
+  - 8 telefonate, mediana 2,0–2,54 s;
+  - le 4 del 5 dicembre, con il codice attuale: p95 2,54–3,2 s, **dentro l'obiettivo di 2,5 / 3,5 s**, a riposo e con 7 chiamate attive. Campione piccolo [D].
+- **Percorso PBX** (pausa registrata meno lato agente): 0,31–0,63 s di mediana, e con 7 chiamate attive non cresce [M]. **Non c'è niente da segnalare a 3CX** [D].
+- **`usage` della sintesi** [M]:
+  - `prompt_tokens` sono i token del testo, 2,47 caratteri per token;
+  - `completion_tokens` sono i campioni audio a 24 kHz;
+  - non riporta né caratteri né secondi: i caratteri si contano lato nostro (`ttsChars`).
+- **Effetto collaterale del nuovo `phoneStyle`** [M]: in un run l'agente ha chiuso 2 chiamate del bot su 6 dopo la 17ª–18ª domanda ripetuta. Al telefono non è successo.
+- **Sonda di 24 ore** [M]: 283 giri completi su 288 (98,3%). Mediane: trascrizione 1042 ms, chat 415 ms, sintesi 527 ms. I 5 errori sono tutti di Mistral: 3 × 503, un timeout della sintesi, una connessione rifiutata dalla trascrizione. Nessun errore nostro.
+
+### 0.3 Modifiche al codice (tutte in `examples/mistral-voice`)
+
+| Commit | Contenuto |
+| --- | --- |
+| `2a1312c` | `yarn analyze-turns` (`src/report/turn-split.ts`, `turns-cli.ts`): ripartizione del lato agente per turno, per `callId` o per run del bot; test |
+| `be9a54d` | `cascade.speculativeTts` (spenta di default): sintesi su `eager_end` con audio trattenuto fino alla conferma. Nuovi campi negli eventi `cascade_turn` e `call_usage`: `firstSentenceChars`, caratteri scartati, connessioni riaperte. 7 test, README |
+| `5f9d036` | `phoneStyle` di default: non offrire altro aiuto dopo ogni risposta, al massimo una volta a un ringraziamento o a un saluto |
+| `605efa7` | Evento `tts_usage`: `usage` di ogni `speech.audio.done`, letto dal WebSocket (l'SDK lo riempie con valori di default), con i caratteri inviati e la durata dell'audio |
+| `66b26b6`, `38bbab6`, `3c6c9de`, `b2e0f7c`, … | `docs/poc-0b-addendum-2.md` e questo report |
+
+- Non toccati: il motore managed, `AgentCallMeter`, il VAD, le soglie, `turn_latency`.
+- `yarn build && yarn lint && yarn test`: 154 test passati, sul PC (PowerShell) e sul server.
+- Il server è a `605efa7`.
+
+### 0.4 Stato dell'ambiente al 5 dicembre
+
+- **Server** `root@172.22.10.205`, container `poc-mistral`, repository in `/root/poc` (`/work` nel container). I risultati sono in `examples/mistral-voice/results`:
+  - **agente a cascata acceso**, uno solo, con `config.yaml` (`speculativeTts` spento), avviato il 5 dicembre alle 08:51 UTC; log `agent-phone-load.log`;
+  - **sonda di 24 h finita** il 5 dicembre alle 11:55 UTC; il file è copiato anche sul PC.
+- **PC:** `results/` contiene i JSONL copiati dal server. `recordings/` contiene le registrazioni 3CX, ignorate da git; quelle del 4 dicembre sono in `recordings/OLD`.
+
+### 0.5 Cosa resta da decidere (utente)
+
+- Se fermare l'agente sul server.
+- Se accorciare il lato agente:
+  - modello più rapido, oppure richiesta di riserva dopo 1,5 s;
+  - connessione della sintesi di riserva, per rendere utile `speculativeTts`;
+  - riaprire la sintesi quando Mistral la chiude, invece di chiudere la chiamata.
+- Se la scaletta del bot va resa meno ripetitiva, perché con il nuovo `phoneStyle` l'agente può chiudere la chiamata.
+
+---
+
+Le sezioni 1–6 qui sotto sono il report del 4 dicembre pomeriggio, lasciato com'era. Dove non coincide con la sezione 0, vale la sezione 0: per esempio sul push, sullo stato del server e sulla sonda.
 
 ## 1. Stato in breve
 
@@ -136,7 +208,7 @@ Nessun errore finora. Costo stimato per le 24 h: circa $0,33 [D].
 
 ## 5. Cosa resta da fare
 
-1. **Domani, dopo le 11:55 UTC:** copiare il file della sonda, lanciare `yarn report`, scrivere il § 4 dell'addendum e togliere lo stato di bozza. Poi il messaggio finale all'utente.
+1. ~~Dopo le 11:55 UTC del 5 dicembre: sonda, § 4 dell'addendum, stato di bozza.~~ Fatto: vedi la sezione 0.
 2. **Fermare l'agente a cascata sul server** quando l'utente non lo usa più. L'utente non ha ancora detto se gli serve.
 3. **Decisioni dell'utente:**
    - push del branch;

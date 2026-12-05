@@ -1,12 +1,9 @@
 # Fase 0b, addendum 2: affidabilità, dove va il tempo, sintesi speculativa
 
-Completa `docs/poc-0b-report.md` e `docs/poc-0b-addendum.md`. 4 dicembre 2026, branch `claude/phase-0b-cascade`, cartella `examples/mistral-voice`.
+Completa `docs/poc-0b-report.md` e `docs/poc-0b-addendum.md`. 4–5 dicembre 2026, branch `claude/phase-0b-cascade`, cartella `examples/mistral-voice`.
 Legenda: **[M]** misurato, **[D]** dedotto.
 
-> **Stato: bozza.**
-> - Fatti: § 2 (ripartizione del lato agente, turno da 7,7 s), § 3.1 (sintesi speculativa: codice e test).
-> - Fatti anche i run del bot (§ 3.3), le 8 telefonate (6 a riposo, 2 sotto carico) e la lettura dell'`usage` della sintesi (§ 4, § 4.1).
-> - In attesa: § 1, la sonda di 24 ore, che finisce il 5 dicembre verso le 11:55 UTC.
+> **Stato: completo** (5 dicembre, 12:10 UTC). Sonda di 24 ore (§ 1), ripartizione del lato agente (§ 2), sintesi speculativa con i run del bot (§ 3), 8 telefonate e `usage` della sintesi (§ 4), raccomandazione (§ 5).
 
 Decisioni già prese, non rimesse in discussione:
 - motore a cascata, server `eu`, configurazione da `config.yaml`;
@@ -31,6 +28,7 @@ Decisioni già prese, non rimesse in discussione:
 - **Sintesi speculativa** [D, simulazione sui tempi registrati]:
   - da sola non recupera quasi nulla: 0 ms di mediana, 14 ms di media. La prima parola del modello arriva dopo la conferma del turno in 24 turni su 29;
   - diventa utile solo con un modello che dia la prima parola prima. Con 250 ms in meno di modello il lato agente scende da 2,11 a 1,86 s di mediana (sotto l'obiettivo di 1,9 s); senza sintesi speculativa scenderebbe solo a 2,02 s.
+- **Sonda di 24 ore** [M]: 283 giri completi su 288 (98,3%). I 5 errori sono tutti di Mistral: 3 risposte 503, un timeout della sintesi e una connessione rifiutata dalla trascrizione. Nessun errore nostro (§ 1).
 - **Telefonate (8)** [M]:
   - pausa registrata da 3CX con mediana fra 2,0 e 2,54 s;
   - nelle 4 del 5 dicembre, con il codice attuale, p95 2,54–3,2 s, a riposo e con 7 chiamate attive: obiettivo raggiunto;
@@ -40,15 +38,34 @@ Decisioni già prese, non rimesse in discussione:
 
 ## 1. Sonda di 24 ore
 
-*In attesa: finisce il 5 dicembre verso le 11:55 UTC.* Dati parziali, dalle 11:55 alle 16:37 UTC del 4 dicembre: 57 giri su 57 riusciti per ogni servizio, nessun errore [M] (addendum § 4).
+Dal 4 dicembre alle 11:55:41 al 5 dicembre alle 11:51:06 UTC: 288 giri, uno ogni 5 minuti, sul server Linux, in un processo separato dall'agente. Ogni giro fa una trascrizione, una richiesta di chat e una sintesi. File `results/probe-2026-12-04T11-55-35-748Z-4229.jsonl`; la tabella viene da `yarn report`, sezione 4b. **Giri completi riusciti, cioè con tutti e tre i servizi: 283 su 288 (98,26%).** [M]
 
-| Servizio | Riuscite | p50 / p95 | Errori (ora UTC, codice, di chi) |
-| --- | --- | --- | --- |
-| Trascrizione (fine parlato → `turn.end`) | — | — | — |
-| Chat (prima parola) | — | — | — |
-| Sintesi (primo audio) | — | — | — |
+| Servizio | Riuscite | Tempo p50 / p95 / max (solo riuscite) | Apertura WebSocket p50 / p95 / max | Errori (ora UTC, codice, di chi) |
+| --- | --- | --- | --- | --- |
+| Trascrizione (fine parlato → `turn.end`) | 287/288 (99,65%) | 1042 / 1154 / 2496 ms | 637 / 2675 / 4163 ms | 5 dic 02:35:47, connessione rifiutata («Failed to connect to transcription service»): Mistral [D] |
+| Chat (prima parola) | 286/288 (99,31%) | 415 / 938 / 1741 ms | — | 4 dic 20:45:51 e 23:30:53, `http_503` («Service unavailable», codice 3831): Mistral [M] |
+| Sintesi (primo audio) | 286/288 (99,31%) | 527 / 1341 / 11439 ms | 630 / 2394 / 8841 ms | 4 dic 17:45:46, `http_503` alla connessione: Mistral [M]. 4 dic 21:16:10, `timeout`, nessun `speech.audio.done` entro 20 s dopo una connessione riuscita: Mistral [M] |
 
-Errori nostri e di Mistral: si distinguono dal codice dell'evento `cascade_probe`. Sono nostri `network` con la rete del server giù, e i blocchi del processo. Sono di Mistral `http_5xx`, `http_429`, `server_closed`, `timeout`, `no_text` e `no_turn_end`.
+**Di chi sono gli errori.** Tutti e 5 sono di Mistral. [M per i 503 e per il timeout; D, forte, per la connessione rifiutata.] Nello stesso giro di ogni errore, a pochi secondi di distanza, gli altri due servizi dello stesso host hanno risposto regolarmente: la rete del server verso Mistral funzionava e il processo non era bloccato. Nessun errore `network` e nessun buco nella sequenza dei giri: **nessun errore nostro.** [M]
+
+Altre osservazioni [M]:
+- **Code della sintesi:** 5 giri riusciti oltre 3 s. Sono il 4 dicembre alle 23:00 (3,6 s) e il 5 dicembre alle 00:01 (11,4 s), 08:06 (7,6 s), 10:01 (3,0 s) e 10:56 (3,3 s). In tutti la connessione si è aperta in 0,5–1 s: il ritardo è nella generazione.
+- **Apertura dei WebSocket:** p95 2,4–2,7 s, massimo 8,8 s. Nell'agente pesa all'inizio della chiamata, sul benvenuto, non sui turni: le connessioni si aprono una volta per chiamata.
+- **Andamento nella giornata**, mediane per fascia oraria UTC:
+
+| Servizio | 08–12 | 12–15 | 15–19 | 19–24 | 00–08 |
+| --- | --- | --- | --- | --- | --- |
+| Trascrizione | 1066 | 1054 | 1049 | 1037 | 1034 |
+| Chat | 400 | 458 | 480 | 438 | 373 |
+| Sintesi | 483 | 457 | 478 | 537 | 637 |
+
+  La chat è più lenta del 15–20% nel pomeriggio, come nelle telefonate (§ 2.3). Nella sonda resta comunque sotto i 500 ms, perché la richiesta è breve (60 token, conversazione vuota); nelle telefonate la conversazione cresce.
+- **Server `eu`:** sullo stesso server le sessioni vocali del motore managed rispondono 404 (`docs/poc-0b-report.md`). La cascata invece completa il 98,3% dei giri.
+
+Criterio usato per distinguere gli errori dal codice dell'evento `cascade_probe`:
+- sono nostri `network`, con la rete del server giù, e i blocchi del processo, che si vedono come buchi nei giri;
+- sono di Mistral `http_5xx`, `http_429`, `server_closed`, `timeout`, `no_text` e `no_turn_end`;
+- un errore generico di connessione, come quello delle 02:35, si attribuisce guardando gli altri servizi dello stesso giro.
 
 ## 2. Dove vanno i 2,2 s lato agente con domande vere
 
@@ -326,11 +343,9 @@ Conseguenze:
 
 ## 5. Raccomandazione
 
-*Provvisoria, da confermare con § 1, § 3.3 e § 4.*
-
 - **`speculativeTts` di default: no.** Nei run non accorcia la mediana e può allungare un turno fino a 1,8 s quando riapre la connessione (§ 3.3). Va riconsiderata con un modello più rapido e con una connessione della sintesi di riserva.
-- **Affidabilità:** riaprire la connessione della sintesi quando Mistral la chiude, invece di chiudere la chiamata (2 chiamate su circa 120). Ripetere la richiesta al modello dopo un 503.
-- **Obiettivo di lato agente p50 ≤ 1,9 s:** raggiungibile [D] se il modello dà la prima parola in meno di circa 500 ms. Succede la mattina; nel pomeriggio del 4 dicembre no. Con Mistral Small 4 nel pomeriggio, e senza toccare il rilevamento dei turni, no.
+- **Affidabilità:** riaprire la connessione della sintesi quando Mistral la chiude, invece di chiudere la chiamata (2 chiamate su circa 120). Ripetere una volta la richiesta al modello dopo un 503. Nella sonda gli errori di Mistral sono l'1,7% dei giri, cioè circa 1 turno su 170 per servizio [M sulla sonda, D sui turni]. Senza nuovo tentativo, ognuno di questi è un turno senza risposta.
+- **Obiettivo di lato agente p50 ≤ 1,9 s:** al limite. Il 5 dicembre, in tarda mattinata, le telefonate hanno 1702, 1985, 1808 e 1973 ms e i due run del bot 1904 e 1940 ms. [M] Con il modello lento del pomeriggio non ci si arriva. Per avere margine serve circa 0,25 s in meno sulla prima parola del modello, insieme alla sintesi speculativa (§ 2.5) [D]. Il rilevamento dei turni resta escluso: è bloccato dal brief.
 - **Obiettivo sulla registrazione 3CX** (2,5 / 3,5 s): nelle 4 telefonate del 5 dicembre, con il codice attuale, è raggiunto: L1, L2, C1 e C2 hanno p50 2,0–2,44 s e p95 2,54–3,2 s, a riposo e con 7 chiamate attive. [M] Nelle telefonate del 4 dicembre il p95 era sopra 3,5 s in 3 su 4: la coda viene dal lato agente (il modello, nelle ore lente), non dal PBX (§ 4). Il campione è piccolo, 4 telefonate da 11 domande: il p95 di ciascuna è in pratica il suo turno peggiore. [D]
 - **Coda:** richiesta di riserva al modello (§ 2.4).
 - **Segnalazione a 3CX: non serve.** Sotto carico il percorso PBX resta 0,31–0,39 s, come a riposo, e non compare il ritardo fisso in più. [M] Gli 0,3–0,6 s fissi del percorso valgono per ogni telefonata, anche a riposo. Il 4 dicembre la mediana è arrivata a 0,63 s, ma senza un orologio comune non si può dividere quella parte dalla differenza fra i due VAD. Non c'è un fatto preciso da segnalare. [D]
