@@ -3,7 +3,21 @@
 5 dicembre 2026, branch `claude/phase-0b-cascade`, cartella `examples/mistral-voice`. Segue `docs/poc-0b-addendum-2.md` (§ 2 e § 4) e `docs/poc-0b-session-report.md` § 0.
 Legenda: **[M]** misurato, **[D]** dedotto.
 
-> Stato: in corso.
+> Stato: E1 completo; E2 completo per le fasce 16–20 e 21–23 di sabato 5 dicembre. Mancano la fascia del mattino feriale (programmata per lunedì 7) e il voto alla cieca.
+
+## In breve
+
+- **E1, rilevamento del turno [M]:**
+  - il replay delle 8 registrazioni riproduce le telefonate (differenza mediana per turno +1 ms dal server);
+  - la configurazione migliore è 80 ms di ritardo con `endThreshold` 0,4 e `minSilenceMs` 350 (`80-pronta`): rispetto a oggi, tratta 1 −114 ms e `turn.end` −257 ms dal server, con gli stessi tagli prematuri (1 su 90);
+  - il prezzo è 1 segmento su 90 con parole arrivate dopo la conferma e una trascrizione che differisce di più (8,5% contro 5,6%);
+  - `endSettleMs` 50 resta giusto.
+- **E2, modello di chat [M]:**
+  - `ministral-14b-2512` è il migliore sulla qualità in entrambe le fasce: 92–94% delle risposte passano tutti i controlli, contro 75–82% di Small e 8B;
+  - a velocità nessun modello stacca gli altri: le differenze sono 30–120 ms e cambiano ordine fra le fasce. Nessun modello sta sotto i 500 ms di mediana nel complesso;
+  - tutti e tre sbagliano il confronto fra ora attuale e orari («siete aperti adesso?» di sabato alle 13:15).
+- **Insieme [D]:** lato agente da 2107 a circa 1,93–1,96 s di mediana sui 29 turni dell'addendum 2. La sintesi speculativa non serve più con `80-pronta`.
+- **Default proposti per F2 [D]:** ritardo 80 ms, `endThreshold` 0,4, `minSilenceMs` 350, `endSettleMs` 50, `ministral-14b-2512`, sintesi speculativa spenta, prompt completo con lo stato di apertura già calcolato.
 
 ## E1. Metodo
 
@@ -220,6 +234,35 @@ Controlli per criterio [M]:
 - **Fascia oraria mancante** (`ricontatto-senza-fascia`): Small registra la richiesta senza chiederla 5 volte su 5, 14B 1 volta.
 - **14B, «prezzo»:** 2 volte su 5 registra subito una richiesta di ricontatto con il numero vuoto, invece di dire che non ha l'informazione e chiedere.
 
+### Fascia 21–23, prompt completo (150 richieste per modello) [M]
+
+| Modello | Prima parola p50 / p95 | < 500 ms | Risposte a voce: prima parola p50 / p95 (n) | Funzioni: primo frammento p50 (n) | Totale p50 / p95 | Risposte che passano tutti i controlli | $ per 1000 turni |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `mistral-small-2603` (oggi) | 694 / 1389 | 22% | 634 / 1425 (82) | 793 (68) | 794 / 1658 | 82% (123/150) | $0,215 ¹ |
+| `ministral-8b-2512` | 644 / 1560 | 34% | **510** / 1263 (96) | 903 (54) | 815 / 1712 | 82% (123/150) | $0,046 |
+| **`ministral-14b-2512`** | 771 / 1874 | 20% | 603 / 1273 (69) | 986 (81) | 1002 / 2222 | **92% (138/150)** | $0,075 |
+
+| Modello | Funzione giusta | Niente inventato | Dice di non sapere | Chiede il dato | Italiano | 1ª frase < 150 | Niente offerte |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `mistral-small-2603` | 89% (134/150) | 93% (139/150) | 100% | 62% (8/13) | 100% | 100% | 100% |
+| `ministral-8b-2512` | 89% (133/150) | 93% (140/150) | 100% | 100% (15/15) | 98% (94/96) | 100% | 100% |
+| `ministral-14b-2512` | 95% (143/150) | 97% (145/150) | 100% | 87% (13/15) | 100% | 100% | 100% |
+
+### Le due fasce a confronto
+
+| Modello | Prima parola a voce p50: 16–20 / 21–23 | Differenza rispetto a Small: 16–20 / 21–23 | Tutti i controlli: 16–20 / 21–23 |
+| --- | --- | --- | --- |
+| `mistral-small-2603` | 575 / 634 | — | 75% / 82% |
+| `ministral-8b-2512` | 585 / 510 | +10 / −124 | 81% / 82% |
+| `ministral-14b-2512` | 515 / 603 | −60 / −31 | 94% / 92% |
+
+- **Velocità [D]:**
+  - nessun modello è stabilmente più rapido. L'ordine cambia fra le fasce, con differenze di 30–120 ms, dentro la variabilità da una fascia all'altra dello stesso modello (fino a 90 ms);
+  - 14B è più rapido di Small in entrambe le fasce, ma di poco;
+  - i p95 delle risposte a voce sono fra 1,1 e 1,5 s per tutti.
+- **Qualità [M]:** l'ordine resta lo stesso nelle due fasce. 14B 92–94%, Small e 8B 75–82%.
+- **Errori ricorrenti nella fascia 21–23:** gli stessi della 16–20. In più, 14B sulla domanda del prezzo registra subito una richiesta di ricontatto con numero e fascia vuoti 4 volte su 5 (2 su 5 alle 16–20), invece di dire che non ha il prezzo e chiedere i dati. Su «siete aperti adesso?» 14B sbaglia 4 volte su 5, Small e 8B 5 su 5.
+
 ### Variante: prompt di sistema accorciato, su `ministral-14b-2512` [M]
 
 Il prompt accorciato ha le stesse regole in meno parole: 1109 token contro 1289. È stato misurato 30 minuti dopo il completo, nella stessa fascia.
@@ -259,10 +302,12 @@ Il prompt accorciato ha le stesse regole in meno parole: 1109 token contro 1289.
 | `80-pronta` + 14B + sintesi speculativa | 1933 | 3793 | −174 |
 | `80-pronta` + 8B | 2003 | 3863 | −104 |
 | `80-pronta` + 14B, prompt accorciato | 1850 | 3710 | −257 |
+| `80-pronta` + 14B con lo spostamento della fascia 21–23 (−31) | 1962 | 3822 | −145 |
+| `80-pronta` + 8B con lo spostamento della fascia 21–23 (−124) | 1869 | 3729 | −238 |
 
 **Lettura:**
 - **Turno.** Il guadagno della configurazione del turno passa quasi tutto: −114 ms.
-- **Modello.** Il guadagno di 14B si vede solo in parte (−43 su −60): in molti turni la risposta aspetta comunque la conferma del turno.
+- **Modello.** Il guadagno di 14B si vede solo in parte (−43 su −60): in molti turni la risposta aspetta comunque la conferma del turno. Con lo spostamento della fascia 21–23 il totale con `80-pronta` è −145 invece di −174: il contributo del modello va da 30 a 60 ms secondo la fascia.
 - **Sintesi speculativa con `80-pronta`.** Non dà niente: `turn.end` arriva già prima della prima parola, quindi non c'è attesa da nascondere. Con `80-def` vale −24 ms.
 - **Totale.** Restiamo intorno a 1,9 s di mediana. Le leve di E1 ed E2 insieme tolgono 0,17 s dei 0,4 s cercati nell'addendum 2 § 2.5. Il resto è nel tempo alla prima parola del modello (~0,5–0,75 s) e nella sintesi (~0,6 s), che nessuna delle due prove accorcia abbastanza.
 
@@ -275,7 +320,7 @@ Nessun default di `config.yaml` è stato cambiato in questo lavoro: oggi restano
 | Ritardo di trascrizione | 160 ms | **80 ms** | Tratta 1 −95…−126 ms in tutte e tre le misure, stessi tagli prematuri. | Divergenza 8,5% contro 5,6%: provare al telefono che il modello capisca le domande come oggi. |
 | Soglie del turno | predefinite | **`endThreshold` 0,4, `minSilenceMs` 350** (`eagerEndThreshold` e `startThreshold` predefinite) | `turn.end` −257 ms, stessi tagli prematuri (1/90). | 1 segmento su 90 con parole dopo la conferma. Ripiego: soglie predefinite a 80 ms (`80-def`). |
 | `endSettleMs` | 50 | **50** | 0 ms raddoppia le parole perse dopo la conferma, 100 non aiuta. | — |
-| Modello di chat | `mistral-small-2603` | **`ministral-14b-2512`** | Il migliore sulla qualità (94% delle risposte passano tutti i controlli, contro 75% di Small), prima parola a voce −60 ms di mediana, costo $0,08 per 1000 turni. | p95 della prima parola a voce più alto (1457 contro 1071 ms): da ricontrollare nella fascia 21–23, al mattino feriale e con il voto alla cieca. |
+| Modello di chat | `mistral-small-2603` | **`ministral-14b-2512`** | Il migliore sulla qualità in entrambe le fasce (92–94% delle risposte passano tutti i controlli, contro 75–82% di Small): chiude la chiamata, registra i messaggi, chiede la fascia oraria. Prima parola a voce −31…−60 ms rispetto a Small. Costo $0,08 per 1000 turni. La scelta è per la qualità, non per la velocità. | Da confermare con la fascia del mattino feriale (lunedì 7) e il voto alla cieca. Da correggere nel prompt: con il prezzo registra una richiesta con numero vuoto (6 volte su 10). |
 | Sintesi speculativa | spenta | **spenta** | Con `80-pronta` non dà niente: `turn.end` arriva prima della prima parola. | Da riconsiderare solo se si resta a `80-def`. |
 | Prompt di sistema | completo | **completo** | L'accorciato perde 5 punti di qualità. | Una versione accorciata che tenga le frasi su orari e offerte va rimisurata. |
 
@@ -306,3 +351,14 @@ Non toccati: motore managed, `AgentCallMeter`, VAD, soglie, `turn_latency`, defa
 | E1, conferma dal server (4 configurazioni) | $0,36 |
 | E2, fascia 16–20, 3 modelli (Small con la cache a prezzo pieno) | $0,05 |
 | E2, prompt accorciato su 14B | $0,01 |
+| E2, fascia 21–23, 3 modelli | $0,05 |
+| **Totale** | **$1,60** |
+
+Le stime fatte prima delle corse di E2 ($0,11 per fascia) non contavano la cache: il costo reale è circa la metà.
+
+## Cosa serve dall'utente
+
+- **Voto alla cieca:** `examples/mistral-voice/results/llmbench/llm-blind-2026-12-05T16-21-04-717Z.md` (10 scenari della fascia 16–20, tre risposte senza nome ciascuno). La chiave è nel file `-key.json` accanto, da non aprire prima.
+- **Fascia del mattino feriale:** confermata, programmata sul server per lunedì 7 dicembre alle 9:30 (`results/llmbench/run-mattina.sh`, log `run-mattina.log`). Va presa e aggiunta a questo documento.
+- **Prova al telefono di `80-pronta`:** la divergenza della trascrizione (8,5%) va vista su telefonate vere prima di farne il default.
+- **Prezzo dei token in cache di Small 4**, se si vuole confrontare il costo con precisione.
