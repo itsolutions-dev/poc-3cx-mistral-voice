@@ -5,10 +5,8 @@ Legenda: **[M]** misurato, **[D]** dedotto.
 
 > **Stato: bozza.**
 > - Fatti: § 2 (ripartizione del lato agente, turno da 7,7 s), § 3.1 (sintesi speculativa: codice e test).
-> - Fatti anche i run del bot (§ 3.3), le 6 telefonate a riposo e la lettura dell'`usage` della sintesi (§ 4, § 4.1).
-> - In attesa:
->   - § 1: la sonda di 24 ore finisce il 5 dicembre verso le 11:55 UTC;
->   - § 4: le 2 telefonate sotto carico (il 5 dicembre il bot non è partito).
+> - Fatti anche i run del bot (§ 3.3), le 8 telefonate (6 a riposo, 2 sotto carico) e la lettura dell'`usage` della sintesi (§ 4, § 4.1).
+> - In attesa: § 1, la sonda di 24 ore, che finisce il 5 dicembre verso le 11:55 UTC.
 
 Decisioni già prese, non rimesse in discussione:
 - motore a cascata, server `eu`, configurazione da `config.yaml`;
@@ -33,7 +31,10 @@ Decisioni già prese, non rimesse in discussione:
 - **Sintesi speculativa** [D, simulazione sui tempi registrati]:
   - da sola non recupera quasi nulla: 0 ms di mediana, 14 ms di media. La prima parola del modello arriva dopo la conferma del turno in 24 turni su 29;
   - diventa utile solo con un modello che dia la prima parola prima. Con 250 ms in meno di modello il lato agente scende da 2,11 a 1,86 s di mediana (sotto l'obiettivo di 1,9 s); senza sintesi speculativa scenderebbe solo a 2,02 s.
-- **Telefonate a riposo (6)** [M]: pausa registrata da 3CX con mediana fra 2,0 e 2,54 s; p95 sotto 3,5 s in 3 su 6. Percorso PBX, cioè pausa registrata meno lato agente, con mediana fra 0,38 e 0,63 s (§ 4).
+- **Telefonate (8)** [M]:
+  - pausa registrata da 3CX con mediana fra 2,0 e 2,54 s;
+  - nelle 4 del 5 dicembre, con il codice attuale, p95 2,54–3,2 s, a riposo e con 7 chiamate attive: obiettivo raggiunto;
+  - percorso PBX, cioè pausa registrata meno lato agente: mediana 0,31–0,63 s, e sotto carico non cresce. Non c'è niente da segnalare a 3CX (§ 4).
 - **`usage` della sintesi** [M]: Mistral riporta solo token. `prompt_tokens` sono i token del testo (2,47 caratteri per token). `completion_tokens` sono i campioni audio a 24 kHz. Non riporta né caratteri né secondi (§ 4.1).
 - **Leva per i 0,4 s che mancano:** tempo alla prima parola del modello più basso, insieme alla sintesi speculativa (§ 2.5). Per la coda: una seconda richiesta al modello quando la prima non risponde entro 1,5 s.
 
@@ -280,16 +281,29 @@ Telefonate dall'interno 512, scaletta dell'Appendice A dell'addendum. Le pause v
 | S2 (1191, 4 dic 18:29) | `speculativeTts` spento | nessuno | 2540 / 4240 | 1916 / 3770 | 469 / 984 | 11/11 |
 | L1 (1194, 5 dic 08:52) | spento, nuovo `phoneStyle` | **nessuno** (il bot non è partito) | 2000 / 2720 | 1702 / 2565 | 379 / 398 | 8/9 |
 | L2 (1196, 5 dic 08:56) | spento, nuovo `phoneStyle` | **nessuno** (il bot non è partito) | 2440 / 2940 | 1985 / 2546 | 414 / 535 | 11/12 |
-| — | spento | 4–9 chiamate del bot | — | — | — | — |
+| C1 (1204, 5 dic 10:15) | spento, nuovo `phoneStyle` | 6 chiamate del bot (7 attive) | 2160 / 3200 | 1808 / 2807 | 391 / 489 | 11/11 |
+| C2 (1212, 5 dic 10:22) | spento, nuovo `phoneStyle` | 6 chiamate del bot (7 attive) | 2280 / 2540 ¹ | 1973 / 2254 | 307 / 351 | 11/14 |
 
 Orari UTC.
 
+¹ Con tutte le 14 pause, l'analisi della registrazione dà 2280 / **5160**. La pausa da 5,16 s non è un'attesa: l'agente sta dicendo una sola risposta di 35 s (494 caratteri, da 79,3 a 114,2 s, con stacchi di 0,4 s fra le frasi). Nel frattempo sul canale del chiamante c'è un rumore debole (−54 dBFS) che l'analisi prende per una domanda. Le altre 2 pause non abbinate sono un'interruzione del chiamante. [M]
+
+Run del bot durante C1 e C2, lato agente, comprese le telefonate [M]:
+
+| Run | Chiamate | Turni | Lato agente p50 / p95 | VAD → ultimo `eager_end` | Modello: richiesta → prima parola | Sintesi: primo testo → primo audio |
+| --- | --- | --- | --- | --- | --- | --- |
+| `3c8ea852` (C1) | 6 + 1 | 172 | 1904 / 3515 | 329 / 822 | 577 / 1376 | 586 / 1548 |
+| `b10df2cf` (C2) | 6 + 1 | 143 | 1940 / 2824 | 313 / 751 | 650 / 1487 | 594 / 1192 |
+
 Osservazioni:
-- **L1 e L2 non sono sotto carico.** Il registro dell'agente del 5 dicembre (`agent-2026-12-05T08-51-14-028Z-6922`) ha solo queste due chiamate, e sul server non c'è nessun file `bot-*` del 5 dicembre. [M] Le due telefonate sotto carico sono ancora da fare.
+- **L1 e L2 non sono sotto carico.** Mentre si facevano, il registro dell'agente del 5 dicembre (`agent-2026-12-05T08-51-14-028Z-6922`) ha solo queste due chiamate, e non c'è nessun file `bot-*` di quel momento: il bot non era stato avviato. [M] Le telefonate sotto carico sono C1 e C2.
+- **Sotto carico (7 chiamate attive) il percorso PBX non cambia.** La differenza ha mediana 0,39 e 0,31 s, come a riposo nelle telefonate dello stesso giorno (0,38 e 0,41 s). [M] Non c'è il ritardo fisso in più comparso sotto carico nelle prove precedenti. La pausa registrata è 2160 / 3200 e 2280 / 2540: dentro l'obiettivo di 2,5 / 3,5 s in entrambe le telefonate. [M]
+- Nel run `b10df2cf` l'agente ha chiuso 2 chiamate del bot su 6 dopo 233 e 281 s, con la funzione di fine chiamata. Il bot le registra come `stream_closed`. Il modello ha deciso di chiudere dopo la 17ª e la 18ª domanda del bot, che ripete in ciclo le stesse 5 domande. [M] È un effetto della scaletta del bot, non un guasto [D]. Il 4 dicembre, con il vecchio `phoneStyle`, non era successo in nessuna chiamata del bot: può darsi che il nuovo testo («quando il cliente dice di aver finito») renda il modello più pronto a chiudere [D, debole].
+- «no welcome message heard» compare in 4 e 2 chiamate del bot su 6. Succede in tutti i run con 5–6 chiamate (2–3 per run il 4 dicembre), mai con una chiamata sola: è il bot che si collega a benvenuto già iniziato. [M]
 - **A riposo, in 6 telefonate su 6, la pausa registrata ha mediana fra 2,0 e 2,54 s (obiettivo ≤ 2,5 s).** Il p95 è sotto i 3,5 s solo in A2, L1 e L2. Nelle altre la coda viene dal lato agente, cioè dal modello o dalla sintesi, non dal PBX: per esempio A1 ha p95 4401 ms già lato agente. [M]
 - **Percorso PBX:** la differenza ha mediana fra 0,38 e 0,63 s. In L1 e L2 è stabile (0,34–0,54 s per turno). Il valore più alto è un turno di A1 (2,5 s), unico nella chiamata. [M] È più dei 0,3 s ammessi per un ritardo fisso. Una parte sono le differenze di VAD (la registrazione chiude la parola a 8 kHz, l'agente con il suo VAD): non si può dividere senza un orologio comune. [D]
 - In L1 due pause hanno differenza negativa (−1,3 e −1,1 s). Sono interruzioni del chiamante: la registrazione misura dalla fine della sua seconda frase, l'agente dalla prima. L1 ha 5 interruzioni; L2 nessuna. [M]
-- A1–S2 girano sul commit `66b26b6`, con il vecchio `phoneStyle`: in S1 l'utente ha sentito «se ha bisogno di altro chieda pure» a ogni risposta. L1 e L2 girano sul commit `605efa7`, con il `phoneStyle` del commit `5f9d036`.
+- A1–S2 girano sul commit `66b26b6`, con il vecchio `phoneStyle`: in S1 l'utente ha sentito «se ha bisogno di altro chieda pure» a ogni risposta. L1 e L2 girano sul commit `605efa7`, con il `phoneStyle` del commit `5f9d036`: l'utente conferma che le offerte non ci sono più.
 
 ### 4.1 Cosa riporta Mistral nell'`usage` della sintesi (`tts_usage`)
 
@@ -317,9 +331,9 @@ Conseguenze:
 - **`speculativeTts` di default: no.** Nei run non accorcia la mediana e può allungare un turno fino a 1,8 s quando riapre la connessione (§ 3.3). Va riconsiderata con un modello più rapido e con una connessione della sintesi di riserva.
 - **Affidabilità:** riaprire la connessione della sintesi quando Mistral la chiude, invece di chiudere la chiamata (2 chiamate su circa 120). Ripetere la richiesta al modello dopo un 503.
 - **Obiettivo di lato agente p50 ≤ 1,9 s:** raggiungibile [D] se il modello dà la prima parola in meno di circa 500 ms. Succede la mattina; nel pomeriggio del 4 dicembre no. Con Mistral Small 4 nel pomeriggio, e senza toccare il rilevamento dei turni, no.
-- **Obiettivo sulla registrazione 3CX** (2,5 / 3,5 s): a riposo la mediana è quasi raggiunta (2,0–2,54 s in 6 telefonate), il p95 no (3 su 6 sopra 3,5 s). La coda viene dal lato agente, non dal PBX (§ 4). Il percorso PBX aggiunge 0,38–0,63 s di mediana. Sotto carico: da misurare.
+- **Obiettivo sulla registrazione 3CX** (2,5 / 3,5 s): nelle 4 telefonate del 5 dicembre, con il codice attuale, è raggiunto: L1, L2, C1 e C2 hanno p50 2,0–2,44 s e p95 2,54–3,2 s, a riposo e con 7 chiamate attive. [M] Nelle telefonate del 4 dicembre il p95 era sopra 3,5 s in 3 su 4: la coda viene dal lato agente (il modello, nelle ore lente), non dal PBX (§ 4). Il campione è piccolo, 4 telefonate da 11 domande: il p95 di ciascuna è in pratica il suo turno peggiore. [D]
 - **Coda:** richiesta di riserva al modello (§ 2.4).
-- **Segnalazione a 3CX:** dipende dalle telefonate sotto carico del § 4.
+- **Segnalazione a 3CX: non serve.** Sotto carico il percorso PBX resta 0,31–0,39 s, come a riposo, e non compare il ritardo fisso in più. [M] Gli 0,3–0,6 s fissi del percorso valgono per ogni telefonata, anche a riposo. Il 4 dicembre la mediana è arrivata a 0,63 s, ma senza un orologio comune non si può dividere quella parte dalla differenza fra i due VAD. Non c'è un fatto preciso da segnalare. [D]
 
 ## 6. Modifiche al codice
 
