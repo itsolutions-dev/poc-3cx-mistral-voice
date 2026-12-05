@@ -4,7 +4,7 @@ Report per la chat di orchestrazione, 5 dicembre 2026.
 Repo `itsolutions-dev/poc-3cx-mistral-voice`, branch `claude/phase-0c-multilingual` (da `e7ad9ef`), cartella `examples/mistral-voice`.
 Legenda: **[M]** misurato, **[D]** dedotto.
 
-> **Stato:** codice, test e preflight fatti; telefonate da fare (scaletta in Appendice A).
+> **Stato:** completo. Codice, test, preflight e tre telefonate fatti il 5 dicembre; restano le decisioni dell'utente (§ 7).
 
 Decisioni già prese, non rimesse in discussione:
 - solo `engine: cascade`, server `eu`, configurazione da `config.yaml`;
@@ -17,7 +17,15 @@ Decisioni dell'utente in questa sessione (5 dicembre):
 
 ## In breve
 
-PREFLIGHT_SUMMARY
+- **Inglese capito e risposto in inglese con la voce inglese** [M]. Telefonate 1 e 3: passaggio all'inglese al primo turno lungo, risposte stimate inglesi, voce Margaret. Ritorno all'italiano al turno lungo, con la voce di Lorenzo. Nessuna risposta in una lingua diversa da quella della conversazione, su 21 turni.
+- **L'italiano non peggiora** [M]: Voxtral realtime non manda la lingua (§ 1.1), quindi la trascrizione resta `it` fisso, come oggi. Con auto i `turn.resume` sui prompt italiani salgono da 3 a 15 su 18 sessioni (§ 2). Al cambio di lingua la trascrizione si riapre in `en`, che sull'inglese vale quanto auto (`turn.end` p50 1021 contro 951 ms). Senza `cascade.languages` il comportamento non cambia.
+- **Parole inglesi in frasi italiane: nessun cambio** [M]. 18 sessioni su 18 nel preflight. Telefonata 2: nessun cambio; «Ok, thanks.» apre solo la candidatura, che il turno dopo azzera.
+- **Argomenti delle funzioni in italiano da una telefonata in inglese** [M]. `take_message` nelle telefonate 1 e 3: il messaggio è stimato italiano (72 e 67 caratteri) mentre la conversazione era inglese.
+- **Prima risposta dopo un cambio di voce** [M, una telefonata per caso]: se la voce aperta in anticipo è pronta, la risposta non aspetta (2 ms contro 2098 ms a freddo). Pausa sulla registrazione 3CX: 2,9 s con apertura anticipata contro 4,9 s senza. Il tempo di connessione della sintesi varia fra 0,5 e 3,8 s anche dal server: l'apertura anticipata lo nasconde quando ha abbastanza vantaggio.
+- **Raccomandazione F2** [D]:
+  - italiano e inglese, e altre lingue solo dopo aver scritto e provato le loro parole funzionali;
+  - trascrizione `it` fissa con riapertura, non auto;
+  - apertura anticipata della voce accesa.
 
 ## 1. Cosa offre Mistral
 
@@ -197,19 +205,153 @@ La regola sugli argomenti è generale: vale per ogni funzione presente e futura.
 
 ## 5. Telefonate
 
-CALLS
+Tre telefonate dall'interno 512 verso `aiagent`, fatte dall'utente con la scaletta dell'Appendice A, il 5 dicembre alle 20:20, 20:22 e 20:41 (ora italiana).
+- **Agente:** sul server, container `poc-mistral`, cartella separata `/root/poc/.wt-0c` (copia di questo branch, ignorata da git), un solo agente alla volta.
+- **Configurazione:**
+  - `config-ml.yaml` per le telefonate 1 e 2: `languages [it, en]`, voce `en` Margaret, `takeMessage` acceso, `preopenVoice` acceso, trascrizione `it` con `reopenStt`;
+  - `config-ml-nopre.yaml` per la telefonata 3: uguale, con `preopenVoice: false`.
+- **Analisi:**
+  - lato agente con `yarn analyze-turns --languages`;
+  - registrazioni 3CX con `yarn analyze-recording --channels caller,agent --caller-threshold=-45 --min-speech 300`, come nella fase 0b;
+  - pause abbinate al `turn_latency` dello stesso turno (script usa e getta). Il benvenuto è escluso.
+
+### 5.1 Latenze per telefonata [M]
+
+Valori in ms, rango più vicino.
+
+| Telefonata | Registrazione 3CX p50 / p95 | Lato agente p50 / p95 | Registrazione − agente p50 | Risposte | Cambi di lingua |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 1: it → en → it, apertura anticipata | 2940 / 5760 | 2128 / 5365 | 395 | 7 | it→en al turno 2, en→it al turno 7 (`long_turn`) |
+| 2: italiano con parole inglesi | 1980 / 2820 | 1657 / 2539 | 341 | 6 | nessuno |
+| 3: it → en → it, senza apertura anticipata | 2380 / 4880 | 2135 / 3976 | 340 | 8 | it→en al turno 2, en→it al turno 7 (`long_turn`) |
+
+- La telefonata 2, tutta italiana, sta nell'obiettivo proposto nella fase 0b (registrazione p50 ≤ 2,5 s, p95 ≤ 3,5 s) [M].
+- Le telefonate 1 e 3 superano il p95 per tre motivi [M]:
+  - la prima risposta dopo un cambio di voce (§ 5.2);
+  - la risposta con `take_message`, che richiede un secondo giro del modello (lato agente 2990 e 3797 ms);
+  - tre risposte con il primo audio della sintesi lento (2,3–3,9 s), senza cambio di voce: il saluto finale della telefonata 1 (Lorenzo, 12 caratteri) e due risposte inglesi della telefonata 3.
+
+  Nella telefonata 2 il primo audio della sintesi ha p95 914 ms. La causa dei tre casi lenti non è nota, ma non è il cambio di voce [D].
+- La differenza registrazione − agente è fra 245 e 619 ms in 19 risposte su 21, come il percorso PBX della fase 0b (0,31–0,63 s), con tutte e due le voci. Fanno eccezione le due prime risposte dopo il passaggio a Margaret, con 812 e 904 ms [M]. Probabilmente le prime parole di Margaret su una connessione nuova cominciano più piano, sotto la soglia del VAD della registrazione, quindi lì il lato agente sottostima di circa 0,4 s quello che si sente [D]. Si verifica ascoltando l'inizio della prima risposta inglese.
+
+### 5.2 Prima risposta dopo ogni cambio [M]
+
+| Telefonata | Cambio | Apertura anticipata | Connessione della voce | Attesa della risposta | `turn.end` → primo audio | Lato agente | Registrazione 3CX |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | it → en | sì, pronta | 3756 | **2** | 883 | 2128 | **2940** |
+| 3 | it → en | no | 2098 | **2098** | 3128 | 3976 | **4880** |
+| 1 | en → it | sì, non ancora pronta | 1652 | **1093** | 2233 | 3169 | **3580** |
+| 3 | en → it | no | 467 | **467** | 901 | 1839 | **2180** |
+
+Il valore della registrazione per la telefonata 3, it → en, è abbinato a mano: lo script lo scartava perché la differenza con il lato agente (904 ms) supera la sua tolleranza di 300 ms. Vedi il § 5.1 sulle prime risposte con Margaret.
+
+Cosa se ne ricava [D]:
+- **Senza apertura anticipata la risposta aspetta tutta la connessione della voce.** Qui 467–2098 ms, contro una mediana di 0,6 s e un p95 di 2,4–2,7 s nella sonda di 24 ore.
+- **Con l'apertura anticipata l'attesa sparisce se la connessione è pronta prima del primo testo** (it → en: 2 ms, pur con una connessione di 3,8 s, aperta su un `eager_end` precedente). Altrimenti l'attesa si accorcia del vantaggio: en → it, apertura sull'`eager_end` circa 550 ms prima del testo, connessione di 1652 ms, attesa 1093 ms.
+- Il confronto per riga mescola due cose, apertura e tempo di connessione, che varia molto da una prova all'altra: una telefonata per caso non basta per un numero. La regola però è certa per costruzione: l'apertura anticipata non aggiunge mai attesa, e ne toglie fino al tempo di connessione. Il preflight dal PC (13 coppie, § 2.4) dà circa 1 s in meno sulla mediana.
+- **Riapertura della trascrizione** (`stt_switch`, 4 casi): connessione 516–2718 ms, attesa 0,1 ms. Il nuovo flusso prende il posto del vecchio fra due turni del cliente, che non resta mai senza trascrizione.
+
+### 5.3 Argomenti di `take_message` da una telefonata in inglese [M]
+
+| Telefonata | nome | telefono | fascia_oraria | messaggio | Lingua della conversazione |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 10 caratteri, nessuna lingua | 12, nessuna lingua | 14, nessuna lingua | **72, italiano** | en |
+| 3 | 10, nessuna lingua | 11, nessuna lingua | 14, nessuna lingua | **67, italiano** | en |
+
+- Il messaggio, detto in inglese, arriva in italiano: l'istruzione funziona [M].
+- Il testo degli argomenti non viene registrato (regola del brief): la tabella riporta solo lunghezze e lingua stimata. Le lunghezze tornano con «John Smith» (10), con il numero scritto in cifre (11–12) e con «domani mattina» (14), non con «tomorrow morning» (16) [D].
+- Quindi la fascia oraria sembra tradotta in italiano. È coerente con «argomenti sempre in italiano», ma non alla lettera con «come la dice il cliente». **Da decidere:** se la filiale vuole l'originale, l'istruzione va cambiata («la fascia oraria riportala con le parole del cliente, anche se non in italiano»).
+
+### 5.4 Telefonata 2: parole inglesi in italiano [M]
+
+| Turno | Frase della scaletta | Lingua stimata | Parole trascritte / margine di parole funzionali | Esito |
+| --- | --- | --- | --- | --- |
+| 1 | «…email con la password dell'home banking?» | it | 11 / 6 | nessun cambio |
+| 2 | «…il nuovo IBAN: a chi lo mando?» | it | 13 / 5 | nessun cambio |
+| 3 | «Il link del meeting su Teams…» | it | 13 / 5 | nessun cambio |
+| 4 | «Sono John Smith.» | indecisa | 4 / 0 | neutro |
+| 5 | «Ok, thanks.» | en | 2 / 1 | candidatura `en`, voce aperta in anticipo |
+| 6 | «Va bene, grazie mille. Arrivederci.» | it | 5 / 2 | candidatura azzerata, connessione anticipata chiusa |
+
+Unico costo: una connessione della sintesi aperta e poi chiusa (`ttsPreopened: 1`, `voiceSwitches: 0`).
 
 ## 6. Costo speso
 
-COST
+Stime [D] con le tariffe usate nella fase 0b; il consumo viene dagli eventi [M].
+
+| Voce | Cosa | Costo stimato |
+| --- | --- | ---: |
+| Passo 1 | 8 sessioni di trascrizione per l'evento lingua, prompt inglesi e campioni delle voci (REST, circa 1.400 caratteri) | ~$0,03 |
+| Preflight 1 | 60 sessioni di trascrizione (it e auto) e 6 sintesi `tts_switch` | ~$0,05 |
+| Preflight 2 | 12 sessioni di trascrizione `en` e 20 sintesi `tts_switch` | ~$0,02 |
+| Telefonate | 3 chiamate, 372 s in tutto (≈ 6,2 minuti × ~$0,017 al minuto): 22.013 token di prompt e 630 di risposta del modello, 1.928 caratteri sintetizzati | ~$0,11 |
+| **Totale** | | **~$0,21** |
 
 ## 7. Raccomandazione per il prodotto (F2)
 
-RECOMMENDATION
+Tutto il § 7 è dedotto [D] dai dati dei §§ 1–5.
+
+**Lingue da abilitare**
+- **Italiano e inglese**, provati. Il multilingua resta spento di default (`cascade.languages.enabled: [it]`) e si accende per cliente.
+- **Altre lingue** solo fra le 13 della scheda Hugging Face, tutte con una voce predefinita (§ 1.2). Per ognuna servono:
+  - la lista di parole funzionali in `language.ts`;
+  - le frasi fisse tradotte;
+  - un preflight con prompt in quella lingua e una telefonata.
+
+  Lavoro piccolo per lingua, ma da fare: oggi una lingua senza lista non viene mai riconosciuta.
+
+**Trascrizione: `it` fissa con riapertura, non auto**
+- Auto dà le stesse parole, ma più `turn.resume` in italiano: 15 contro 3 su 18 sessioni, mediane circa 200 ms più alte.
+- La riapertura in `en` al cambio dà sull'inglese i tempi di auto e non lascia il cliente senza trascrizione.
+
+**Apertura anticipata della voce: sì**
+- Non aggiunge mai attesa.
+- Toglie dalla prima risposta dopo il cambio fino a tutto il tempo di connessione della sintesi, che anche dal server va da 0,5 a 3,8 s.
+- Costo: ogni tanto una connessione aperta per niente, come nella telefonata 2.
+
+**Voce inglese**
+- Margaret è stata usata per le prove.
+- Lorenzo in inglese eviterebbe del tutto il cambio di voce e la sua attesa: basta non mettere `en` in `cascade.tts.voices`. Dipende da come suona (campioni in `recordings/voices-0c/`). **Decisione dell'utente.**
+
+**Altri punti da decidere o verificare**
+1. Fascia oraria tradotta in italiano o lasciata come detta (§ 5.3).
+2. Il primo audio lento della sintesi (2,3–3,9 s, tre risposte su 21, senza cambio di voce) è il punto che pesa di più sul p95 delle telefonate multilingua. Va misurato a parte: non dipende dal multilingua.
+3. Le soglie dell'isteresi (4 parole con margine 2, oppure 2 turni) hanno funzionato in 3 telefonate su 3. Con clienti veri vanno riviste sui dati di `language_detected`.
+4. `mistral.instructions` non deve dire «Rispondi in italiano» quando il multilingua è acceso (§ 4).
+5. `take_message` è solo una prova. Se la filiale vuole davvero il messaggio, va fatta la funzione vera (invio, registrazione), con la regola sugli argomenti già nel prompt.
 
 ## 8. Modifiche al codice
 
-CHANGES
+Branch `claude/phase-0c-multilingual`, da `e7ad9ef`. Toccati solo `examples/mistral-voice` e `docs/`. Il motore managed e la logica di misura (`AgentCallMeter`, VAD, soglie, `turn_latency`) non sono cambiati. Prima di ogni commit `yarn build && yarn lint && yarn test`: 13 file, 180 test.
+
+| Commit | Cosa |
+| --- | --- |
+| `ca576c1` | `language.ts`: stima locale della lingua (parole funzionali it/en) e `LanguageTracker` con isteresi. `yarn make-prompts`: prompt multilingua (REST → WAV 8 kHz) e campioni delle voci |
+| `c244cb4` | Motore a cascata multilingua: `cascade.languages`, una voce per lingua (`cascade.tts.voices`), riga di lingua nel prompt, cambio di voce fra due risposte con apertura anticipata, frasi fisse per lingua con ripiego sull'italiano, `take_message`. Eventi `language_detected`, `language_switch`, `voice_switch`, `function_call` |
+| `961562d` | Preflight: `--languages it,auto`, `--prompts`, `--stt-reps`, `--chunk-ms` (ritmo reale), controllo `tts_switch`. `mistral.stt.language: auto` = lingua omessa |
+| `ffcbff5` | `cascade.languages.reopenStt`: con lingua di trascrizione fissa, nuovo flusso nella lingua della conversazione accanto al vecchio, scambio quando è pronto e il cliente non parla; evento `stt_switch` |
+| `e273d79` | `yarn analyze-turns --languages`: una riga per turno con lingua, lingua della risposta, cambi di lingua e di voce |
+| `3e6a05e` | README (sezione «Phase 0c», eventi, comandi) e `config.yaml.example` |
+| `50f5920` e seguenti | questo report |
+
+File:
+- **nuovi:** `src/engine/cascade/language.ts`, `src/preflight/prompts.ts`, `src/preflight/make-prompts-cli.ts`, `test/language.test.ts`;
+- **modificati:**
+  - `src/config.ts`, `src/engine/cascade/cascade-engine.ts`, `src/engine/cascade/mistral-adapters.ts`, `src/engine/cascade/ports.ts`, `src/engine/create-engine.ts`;
+  - `src/metrics/events.ts`, `src/preflight/cli.ts`, `src/preflight/live.ts`, `src/probe/cli.ts`;
+  - `src/report/turn-split.ts`, `src/report/turns-cli.ts`;
+  - `test/cascade.test.ts`, `test/turn-split.test.ts`, `package.json`, `README.md`, `config.yaml.example`.
+
+Test nuovi:
+- isteresi (turno lungo, due turni, una parola, turni neutri, ritorno all'italiano);
+- nessun cambio con parole inglesi in frasi italiane;
+- frasi fisse con ripiego e voce italiana;
+- voce per lingua, apertura anticipata (con e senza);
+- istruzione sugli argomenti in italiano nel prompt;
+- `take_message` e `function_call` senza testo;
+- riapertura della trascrizione (con `it` fisso sì, con auto no);
+- monolingua invariato;
+- vista lingue di `analyze-turns`.
 
 ## Appendice A. Scaletta delle telefonate
 
@@ -240,4 +382,16 @@ Dall'interno 512 verso l'agente (`aiagent`), configurazione `config-ml.yaml`: `l
 | 6 | «Ok, thanks.» | candidato `en` (connessione aperta in anticipo), **nessun cambio** |
 | 7 | «Va bene, grazie mille. Arrivederci.» | italiano; la connessione anticipata si chiude; chiusura |
 
+**Telefonata 3:** uguale alla 1, con l'agente riavviato su `config-ml-nopre.yaml` (`preopenVoice: false`).
+
 Dopo ogni telefonata: annotare l'ora; le registrazioni 3CX vanno in `examples/mistral-voice/recordings/`.
+
+Avvio dell'agente, da una shell dell'host del server (i segreti si inseriscono lì, mai nei file):
+
+```bash
+read -rsp 'MISTRAL_API_KEY: ' MISTRAL_API_KEY; echo; export MISTRAL_API_KEY
+read -rsp 'TCX_AGENT_APP_SECRET: ' TCX_AGENT_APP_SECRET; echo; export TCX_AGENT_APP_SECRET
+docker exec -d -e MISTRAL_API_KEY -e TCX_AGENT_APP_SECRET -e POC_CONFIG=config-ml.yaml \
+  -w /work/.wt-0c/examples/mistral-voice poc-mistral \
+  sh -c 'exec node /work/node_modules/tsx/dist/cli.mjs src/index.ts >> agent-0c.log 2>&1'
+```
