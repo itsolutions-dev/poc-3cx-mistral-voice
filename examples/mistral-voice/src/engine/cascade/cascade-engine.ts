@@ -30,6 +30,8 @@ export interface CascadeEngineDeps {
     wallClock?: (() => Date) | undefined;
     /** mistral.tts.voiceId: the voice of a language without an entry in cascade.tts.voices. */
     defaultVoiceId?: string | undefined;
+    /** Fixed transcription language (mistral.stt.language); undefined = auto (detected by the model). */
+    sttLanguage?: string | undefined;
 }
 
 /** Tool rounds per reply (a tool result can ask for another tool). */
@@ -190,6 +192,15 @@ class CascadeCall {
     private readonly tools: ToolSpec[];
     private readonly history: ChatMessage[] = [];
     private stt: SttStream | null = null;
+    /** Language of the current transcription stream (undefined = auto). */
+    private sttStreamLanguage: string | undefined;
+    /** A transcription stream in another language, opening or waiting for the caller to stop. */
+    private pendingStt: { language: string; turn: number; openedAt: number; readyAt: number | null; stream: SttStream | null } | null = null;
+    /** Between turn.start and turn.end of the current stream. */
+    private sttTurnOpen = false;
+    /** Ends the conversation when the current transcription stream ends. */
+    private sttEnded: ((reason: string) => void) | null = null;
+    private sttSecondsBefore = 0;
     private tts: TtsStream | null = null;
     private ttsReady: Promise<TtsStream | null> = Promise.resolve(null);
     /** Bumped at each connection replacement: a connection that opens after a newer one is dropped. */
@@ -237,7 +248,7 @@ class CascadeCall {
     private sttDone: { resolve: () => void; promise: Promise<void> };
     private readonly usage = {
         sttBytes: 0, sttAudioSeconds: null as number | null, llmRequests: 0, promptTokens: 0, completionTokens: 0, ttsChars: 0, ttsSamples: 0,
-        ttsCharsDiscarded: 0, specTtsGenerations: 0, specTtsDiscarded: 0, ttsReopened: 0, voiceSwitches: 0, ttsPreopened: 0,
+        ttsCharsDiscarded: 0, specTtsGenerations: 0, specTtsDiscarded: 0, ttsReopened: 0, voiceSwitches: 0, ttsPreopened: 0, sttReopened: 0,
     };
 
     constructor(call: EngineCall, deps: CascadeEngineDeps) {
@@ -282,6 +293,7 @@ class CascadeCall {
         this.languages = new LanguageTracker(langs.enabled, langs.default, langs.switch);
         this.defaultVoice = deps.defaultVoiceId ?? 'default';
         this.ttsLanguage = langs.default;
+        this.sttStreamLanguage = deps.sttLanguage;
         this.ttsVoice = this.multilingual ? this.voiceFor(langs.default) : this.defaultVoice;
         this.dateFormat = new Intl.DateTimeFormat('it-IT', {
             timeZone: deps.cascade.llm.timeZone,
@@ -362,11 +374,10 @@ class CascadeCall {
             recordCallError(call, 'audio', err, true);
             return 'audio_failed';
         });
-        const listen = this.listen(stt).then(() => 'stt_closed', (err: unknown) => {
-            if (this.ending) return 'stt_closed';
-            recordCallError(call, 'session', err, true);
-            return 'stt_failed';
+        const listen = new Promise<string>((resolve) => {
+            this.sttEnded = resolve;
         });
+        this.listenStt(stt);
         const welcome = this.deps.settings.welcomeMessage;
         if (welcome !== undefined && welcome.trim() !== '') this.startReply(null, welcome);
         this.lastActivityAt = call.clock.now();
@@ -375,16 +386,43 @@ class CascadeCall {
         return Promise.race([hangup, pump, listen, fatal, agentHangup]);
     }
 
-    private async pumpAudio(stt: SttStream): Promise<void> {
+    /** Caller audio goes to the current stream (it can be replaced by cascade.languages.reopenStt). */
+    private async pumpAudio(first: SttStream): Promise<void> {
         for await (const frame of this.call.audio.inputAudio()) {
             if (this.ending) return;
             this.usage.sttBytes += frame.byteLength;
-            await stt.sendAudio(frame);
+            await (this.stt ?? first).sendAudio(frame);
         }
+    }
+
+    /** Listens to a stream; when the current stream ends, so does the conversation. */
+    private listenStt(stt: SttStream): void {
+        void this.listen(stt).then(
+            () => {
+                if (stt === this.stt) this.sttEnded?.('stt_closed');
+            },
+            (err: unknown) => {
+                if (stt !== this.stt) return;
+                if (this.ending) {
+                    this.sttEnded?.('stt_closed');
+                    return;
+                }
+                recordCallError(this.call, 'session', err, true);
+                this.sttEnded?.('stt_failed');
+            },
+        );
     }
 
     private async listen(stt: SttStream): Promise<void> {
         for await (const event of stt.events()) {
+            if (stt !== this.stt) {
+                // A replaced stream: only its final usage counts.
+                if (event.kind === 'done') {
+                    this.sttSecondsBefore += event.audioSeconds ?? 0;
+                    return;
+                }
+                continue;
+            }
             if (this.ending && event.kind !== 'done') continue;
             if (this.cfg.traceStt) this.traceStt(event.kind, event.kind === 'text' ? event.text.length : 0);
             if (event.kind === 'turn_start' || event.kind === 'text') this.onCallerActivity();
@@ -394,6 +432,7 @@ class CascadeCall {
                     this.onText();
                     break;
                 case 'turn_start':
+                    this.sttTurnOpen = true;
                     this.onTurnStart();
                     break;
                 case 'eager_end':
@@ -404,10 +443,11 @@ class CascadeCall {
                     this.discardSpeculative('resume');
                     break;
                 case 'turn_end':
+                    this.sttTurnOpen = false;
                     this.onTurnEnd();
                     break;
                 case 'done':
-                    this.usage.sttAudioSeconds = event.audioSeconds;
+                    this.usage.sttAudioSeconds = event.audioSeconds === null ? (this.sttSecondsBefore > 0 ? this.sttSecondsBefore : null) : event.audioSeconds + this.sttSecondsBefore;
                     this.sttDone.resolve();
                     return;
                 case 'error':
@@ -545,6 +585,7 @@ class CascadeCall {
         this.commitUser(text);
         this.confirmReply(reply);
         if (turnLanguage !== null) this.onTurnLanguage(reply, turnLanguage);
+        else this.trySwapStt();
     }
 
     /** Language events of a confirmed caller turn; the voice of a near switch is opened in advance. */
@@ -562,6 +603,66 @@ class CascadeCall {
         }
         this.preopenFor(t);
         this.trimStandby(t);
+        if (t.switched !== null) this.reopenStt(t.language, reply.turn);
+        this.trySwapStt();
+    }
+
+    /**
+     * cascade.languages.reopenStt: a transcription stream in `language` is opened next to the
+     * current one; the audio moves to it once it is ready and the caller is not speaking, so the
+     * caller is never left without transcription while it opens.
+     */
+    private reopenStt(language: string, turn: number): void {
+        if (!this.cfg.languages.reopenStt || this.deps.sttLanguage === undefined || this.ending) return;
+        const pending = this.pendingStt;
+        if (pending !== null) {
+            if (pending.language === language) return;
+            this.pendingStt = null;
+            if (pending.stream !== null) void pending.stream.close().catch(() => undefined);
+        }
+        if (language === this.sttStreamLanguage) return;
+        const opening = { language, turn, openedAt: this.call.clock.now(), readyAt: null as number | null, stream: null as SttStream | null };
+        this.pendingStt = opening;
+        this.deps.stt(language).then(
+            (stream) => {
+                if (this.ending || this.pendingStt !== opening) {
+                    void stream.close().catch(() => undefined);
+                    return;
+                }
+                opening.stream = stream;
+                opening.readyAt = this.call.clock.now();
+                this.trySwapStt();
+            },
+            (err: unknown) => {
+                // The current stream keeps working: the switch is only lost.
+                if (this.pendingStt === opening) this.pendingStt = null;
+                this.call.log.warn({ err: errorMessage(err), language }, 'transcription stream in the new language failed to open');
+            },
+        );
+    }
+
+    /** Moves the audio to the stream in the new language when the caller is between turns. */
+    private trySwapStt(): void {
+        const pending = this.pendingStt;
+        if (pending?.stream == null || pending.readyAt === null || this.ending) return;
+        if (this.sttTurnOpen || this.userText !== '' || this.settleTimer !== null || this.lateTurnEndAt !== null) return;
+        const old = this.stt;
+        const from = this.sttStreamLanguage ?? 'auto';
+        this.pendingStt = null;
+        this.stt = pending.stream;
+        this.sttStreamLanguage = pending.language;
+        this.eagerEndAt = null;
+        this.usage.sttReopened++;
+        this.listenStt(pending.stream);
+        const now = this.call.clock.now();
+        this.call.recorder.record({
+            type: 'stt_switch', ts: now, callId: this.call.callId, turn: pending.turn, from, to: pending.language,
+            connectMs: round2(pending.readyAt - pending.openedAt), waitMs: round2(now - pending.readyAt),
+        });
+        if (old !== null) {
+            // Ask for its usage, then close it whatever happens.
+            void old.end().catch(() => undefined).then(() => sleep(STT_DONE_TIMEOUT_MS)).then(() => old.close().catch(() => undefined));
+        }
     }
 
     /** Language of a reply started before the turn is confirmed: what the confirmation would decide. */
@@ -1286,6 +1387,8 @@ class CascadeCall {
             this.lastActivityAt = now;
             return;
         }
+        // Nobody speaks: a transcription stream in the new language can take the audio now.
+        this.trySwapStt();
         const { idle } = this.cfg;
         const silentMs = now - this.lastActivityAt;
         if (!this.idleAsked && silentMs >= idle.promptAfterMs) {
@@ -1422,6 +1525,9 @@ class CascadeCall {
     private async shutdown(): Promise<void> {
         this.ending = true;
         this.closeStandby();
+        const pendingStt = this.pendingStt?.stream ?? null;
+        this.pendingStt = null;
+        if (pendingStt !== null) void pendingStt.close().catch(() => undefined);
         if (this.settleTimer !== null) clearTimeout(this.settleTimer);
         if (this.idleTimer !== null) clearInterval(this.idleTimer);
         if (this.hangupTimer !== null) clearTimeout(this.hangupTimer);
@@ -1476,6 +1582,7 @@ class CascadeCall {
         if (this.multilingual) {
             event.voiceSwitches = u.voiceSwitches;
             event.ttsPreopened = u.ttsPreopened;
+            event.sttReopened = u.sttReopened;
         }
         if (u.sttAudioSeconds !== null) event.sttUsageAudioSeconds = u.sttAudioSeconds;
         const p = this.deps.pricing;

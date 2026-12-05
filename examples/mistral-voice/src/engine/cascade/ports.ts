@@ -22,7 +22,8 @@ export interface SttStream {
     events(): AsyncIterable<SttEvent>;
 }
 
-export type SttConnector = () => Promise<SttStream>;
+/** Opens a transcription stream in `language`, or with the configured language when omitted. */
+export type SttConnector = (language?: string) => Promise<SttStream>;
 
 export type TtsEvent =
     | { kind: 'audio'; pcm: Uint8Array }

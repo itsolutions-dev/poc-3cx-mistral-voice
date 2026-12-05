@@ -169,6 +169,13 @@ const cascadeSchema = z.object({
         }).prefault({}),
         /** Open the speech connection of the new voice as soon as a switch is near, so the reply does not wait for it. */
         preopenVoice: z.boolean().default(true),
+        /**
+         * With a fixed mistral.stt.language (not auto): on a language switch, open a transcription
+         * stream in the new language next to the current one and move the caller audio to it when it
+         * is ready and the caller is not speaking. Preflight 2026-12-05: auto adds turn.resume on
+         * Italian prompts, a fixed language does not.
+         */
+        reopenStt: z.boolean().default(true),
         /** Added to the system prompt when more than one language is enabled, before the current language. */
         instruction: z.string().default(
             "Il cliente può parlare in un'altra lingua. Rispondi sempre nella lingua della conversazione indicata alla fine di queste istruzioni, "

@@ -337,14 +337,23 @@ function scriptedCaller() {
     return { source, speak };
 }
 
-function setup(opts: { llm: FakeLlm; cascade?: CascadeConfig; ttsAudioMs?: number; holdDone?: boolean; welcome?: string; sttFails?: boolean; wallClock?: () => Date; ttsConnectMs?: number }) {
+function setup(opts: { llm: FakeLlm; cascade?: CascadeConfig; ttsAudioMs?: number; holdDone?: boolean; welcome?: string; sttFails?: boolean; wallClock?: () => Date; ttsConnectMs?: number; sttLanguage?: string }) {
     const recorder = new MemoryRecorder();
     const stt = new FakeStt();
     const caller = scriptedCaller();
     const ttsConnections: FakeTts[] = [];
+    /** Transcription streams opened after the first one, with the language asked for. */
+    const sttConnections: { language: string | undefined; stt: FakeStt }[] = [];
     const sink = new FakeSink();
     const engine = new CascadeEngine({
-        stt: () => (opts.sttFails === true ? Promise.reject(new Error('401')) : Promise.resolve(stt)),
+        stt: (language?: string) => {
+            if (opts.sttFails === true) return Promise.reject(new Error('401'));
+            if (language === undefined) return Promise.resolve(stt);
+            const s = new FakeStt();
+            sttConnections.push({ language, stt: s });
+            return Promise.resolve(s);
+        },
+        sttLanguage: opts.sttLanguage,
         tts: async (voice?: string) => {
             // Only the first connection holds `done`: replacements behave normally.
             const t = new FakeTts(opts.ttsAudioMs ?? 100, opts.holdDone === true && ttsConnections.length === 0);
@@ -385,7 +394,7 @@ function setup(opts: { llm: FakeLlm; cascade?: CascadeConfig; ttsAudioMs?: numbe
     const hangup = new AbortController();
     const call: EngineCall = { callId: 'c1', audio, meter, recorder, clock: systemClock, log: createLogger({ name: 'test', level: 'silent' }), callerGone: hangup.signal };
     const done = engine.run(call);
-    return { recorder, stt, ttsConnections, sink, done, hangup, speak: caller.speak, tts: () => ttsConnections.at(-1) as FakeTts };
+    return { recorder, stt, sttConnections, ttsConnections, sink, done, hangup, speak: caller.speak, tts: () => ttsConnections.at(-1) as FakeTts };
 }
 
 async function waitFor(cond: () => boolean, timeoutMs = 2000): Promise<void> {
@@ -1010,6 +1019,40 @@ describe('CascadeEngine languages (phase 0c)', () => {
         expect(fc?.args['messaggio']).toEqual({ chars: 57, language: 'it' });
         expect(fc?.args['telefono']?.language).toBeNull();
         expect(JSON.stringify(fc)).not.toContain('preventivo');
+        t.hangup.abort();
+        await t.done;
+    });
+
+    it('with a fixed transcription language reopens it in the new language and moves the audio once the caller is silent', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'We are open from nine.' }], [{ kind: 'text', text: 'On Saturday too.' }]]);
+        const t = setup({ llm, cascade: multi(), sttLanguage: 'it' });
+        english(t.stt);
+        await waitFor(() => t.recorder.ofType('stt_switch').length === 1);
+        expect(t.sttConnections.map((c) => c.language)).toEqual(['en']);
+        expect(t.recorder.ofType('stt_switch')[0]).toMatchObject({ turn: 1, from: 'it', to: 'en' });
+        const en = t.sttConnections[0]?.stt as FakeStt;
+        // The old stream is ended; caller audio now goes to the new one and its turns are answered.
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 1);
+        t.speak(200);
+        await waitFor(() => en.audioBytes > 0);
+        say(en, { kind: 'turn_start' }, { kind: 'text', text: 'And are you open on Saturday?' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 2);
+        expect(llm.requests[1]?.at(-1)).toEqual({ role: 'user', content: 'And are you open on Saturday?' });
+        // Events still coming from the replaced stream are ignored.
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Ciao.' }, { kind: 'turn_end', reason: 'threshold' });
+        await new Promise((r) => setTimeout(r, 50));
+        expect(t.recorder.ofType('cascade_turn')).toHaveLength(2);
+        t.hangup.abort();
+        expect(await t.done).toBe('caller_hangup');
+        expect(t.recorder.ofType('call_usage')[0]).toMatchObject({ sttReopened: 1 });
+    });
+
+    it('with auto transcription does not reopen it', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'We are open from nine.' }]]);
+        const t = setup({ llm, cascade: multi() });
+        english(t.stt);
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 1);
+        expect(t.sttConnections).toHaveLength(0);
         t.hangup.abort();
         await t.done;
     });

@@ -312,6 +312,21 @@ export interface VoiceSwitchEvent {
     ttsFirstAudioMs: number | null;
 }
 
+/** The transcription stream was replaced by one in the conversation language (cascade.languages.reopenStt). */
+export interface SttSwitchEvent {
+    type: 'stt_switch';
+    ts: number;
+    callId: string;
+    /** Caller turn that switched the language. */
+    turn: number;
+    from: string;
+    to: string;
+    /** Time to open the new stream. */
+    connectMs: number;
+    /** Ready -> audio moved to it (waits while the caller is speaking). */
+    waitMs: number;
+}
+
 /** A function called by the model (cascade engine): argument sizes and languages, never their text. */
 export interface FunctionCallEvent {
     type: 'function_call';
@@ -411,6 +426,8 @@ export interface CallUsageEvent {
     voiceSwitches?: number;
     /** Speech connections opened in advance for a voice change (used or not). */
     ttsPreopened?: number;
+    /** Transcription streams reopened in another language (cascade.languages.reopenStt). */
+    sttReopened?: number;
 }
 
 export interface AvailabilityProbeEvent {
@@ -553,6 +570,7 @@ export type MetricEvent =
     | LanguageDetectedEvent
     | LanguageSwitchEvent
     | VoiceSwitchEvent
+    | SttSwitchEvent
     | FunctionCallEvent
     | SttTraceEvent
     | CallUsageEvent

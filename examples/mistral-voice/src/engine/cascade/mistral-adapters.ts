@@ -26,10 +26,11 @@ export function cascadeModels(config: PocConfig): CascadeModels {
 export function createSttConnector(apiKey: string, server: Server, model: string, cfg: CascadeConfig['stt'], language: string | undefined): SttConnector {
     const client = new RealtimeTranscription({ apiKey, server });
     const turnDetection = Object.fromEntries(Object.entries(cfg.turnDetection).filter(([, v]) => v !== undefined));
-    return async () => {
+    return async (override?: string) => {
+        const lang = override ?? language;
         const connection = await client.connect(model, {
             audioFormat: { encoding: 'pcm_s16le', sampleRate: cfg.sampleRate },
-            ...(language === undefined ? {} : { language }),
+            ...(lang === undefined ? {} : { language: lang }),
             targetStreamingDelayMs: cfg.targetStreamingDelayMs,
             turnDetection,
         });

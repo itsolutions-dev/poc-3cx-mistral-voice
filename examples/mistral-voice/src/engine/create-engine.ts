@@ -26,6 +26,7 @@ export function createEngine(config: PocConfig, apiKey: string): VoiceEngine {
         tts: createTtsConnector(apiKey, server, models.tts, config.mistral.tts.voiceId, cascade.tts),
         llm: new MistralLlmClient(mistral, { model: models.llm, temperature: cascade.llm.temperature, maxTokens: cascade.llm.maxTokens }),
         defaultVoiceId: config.mistral.tts.voiceId,
+        sttLanguage: sttLanguage(config.mistral.stt.language),
         settings: {
             instructions: config.mistral.instructions,
             welcomeMessage: config.mistral.welcomeMessage,
