@@ -23,13 +23,69 @@ cascade:
 
 L'agente la usa con `POC_CONFIG=config-f2.yaml yarn start`; senza la variabile usa `config.yaml` come oggi. Sul server il repository è tornato su `claude/phase-0b-cascade` dopo le verifiche: per la prova al telefono serve prima `git switch claude/f2-defaults` in `/root/poc` (il ramo cambia anche il prompt per `config.yaml`: regola di chiusura sempre, stato di apertura solo con `openingHours`). Per rifarla da un `config.yaml` diverso basta sostituire il blocco `cascade.stt` e aggiungere `cascade.llm.model`.
 
-### Prova al telefono (passo 2, non ancora fatto)
+### Prova al telefono (passo 2)
 
 - **Chi chiama:** una persona, una telefonata alla volta. L'agente carica una sola configurazione per volta e il service principal è uno solo: le due configurazioni non possono rispondere insieme, quindi più persone in contemporanea non servono. Il carico (le 7 chiamate attive di C1 e C2) non ha cambiato il percorso PBX: non va ripetuto.
 - **Ordine:** 8 telefonate, A B B A A B B A (A = `config.yaml`, B = `config-f2.yaml`), nella stessa mezz'ora o ora. Fra una e l'altra riavvio l'agente con la configurazione giusta (4 cambi) e scrivo «pronto». Chi chiama non sa quale configurazione risponde.
 - **Scaletta:** l'Appendice A qui sotto, uguale in tutte le telefonate.
 - **Misure:** `yarn report` e `yarn analyze-turns` (lato agente, tratta 1, tagli prematuri, parole dopo la conferma) e la registrazione 3CX (`yarn analyze-recording`), più la scheda di chi chiama.
 - **Criteri:** lato agente p50 almeno 80 ms meglio di oggi, non più tagli prematuri, nessuna risposta sbagliata per colpa della trascrizione, nessuna chiamata chiusa su un «grazie». Ripiego: 80 ms con le soglie predefinite.
+
+### Risultati della prova al telefono (9 dicembre, 10:57–12:15)
+
+Una persona, telefonate alla cieca nell'ordine A B B A A B B A, scaletta dell'Appendice A. A = `config.yaml` (160 ms, soglie predefinite, `mistral-small-2603`), B = `config-f2.yaml`. Tutte e due sul ramo `claude/f2-defaults`, quindi con la nuova regola di chiusura. La telefonata 7 (B) è caduta alla domanda 6 per un guasto di Mistral (la trascrizione ha risposto «the streaming transcription engine is unavailable» e ha chiuso la connessione): non è contata, è stata ripetuta (7 bis).
+
+| Telefonata | Config | Chiamata | Turni | Lato agente p50 / p95 |
+| --- | --- | --- | --- | --- |
+| 1 | A | `agent-1521` | 14 | 1609 / 2626 |
+| 2 | B | `agent-1524` | 15 | 1858 / 6863 |
+| 3 | B | `agent-1527` | 15 | 1727 / 2167 |
+| 4 | A | `agent-1532` | 17 | 1606 / 2493 |
+| 5 | A | `agent-1535` | 17 | 1593 / 1830 |
+| 6 | B | `agent-1537` | 10 | 1522 / 1898 |
+| 7 | B | `agent-1540` | — | caduta, guasto di Mistral |
+| 7 bis | B | `agent-1543` | 15 | 1614 / 3155 |
+| 8 | A | `agent-1550` | 18 | 1608 / 4786 |
+
+**Tempi per tratta, `yarn analyze-turns`, ms p50 / p95 [M]:**
+
+| Tratta | A (66 turni) | B (55 turni) | B − A, p50 |
+| --- | --- | --- | --- |
+| **Lato agente** | **1608 / 2493** | **1675 / 2638** | **+67** |
+| Fine parlato → ultimo `eager_end` (tratta 1) | 573 / 937 | 501 / 977 | −72 |
+| Fine parlato → `turn.end` | 1066 / 1451 | 830 / 1441 | −236 |
+| Modello: richiesta → prima parola | 472 / 662 | 390 / 610 | −82 |
+| Sintesi: primo testo → primo audio | 447 / 780 | 650 / 1196 | **+203** |
+| `turn.end` → primo audio pronto | 543 / 1052 | 785 / 1607 | +242 |
+
+- **Il turno fa quello che E1 prevedeva:** `turn.end` −236 ms (E1: −257), tratta 1 −72 (E1: −114) [M].
+- **Il modello dà la prima parola prima:** −82 ms (E2 al mattino: −95) [M].
+- **Ma la sintesi parte più tardi con 14B, in tutte e 4 le telefonate B:** primo audio 621–699 ms dopo il primo testo, contro 400–503 nelle 4 telefonate A, alternate nella stessa ora [M]. Non è la rete né l'ora. Spiegazione parziale [D]: 14B scrive più lento, 280–400 caratteri al secondo nelle corse di E2 contro 466–521 di Small, e la sintesi riceve il testo a pezzi man mano che arriva: la prima frase è completa circa 60–110 ms più tardi. Il resto non è spiegato. E2 misurava solo la prima parola, non la velocità di scrittura: questo costo non c'era nella stima combinata.
+- **Risultato: B è 67 ms più lento di A al p50.** Il criterio (almeno 80 ms meglio) non è raggiunto.
+
+**Schede di chi ha chiamato [M, giudizio umano]:**
+
+| Voce | A (1, 4, 5, 8) | B (2, 3, 6, 7 bis) |
+| --- | --- | --- |
+| Attese | 4, 4, 4, 4 | 4, 4, 4, 4 |
+| Tagli | nessuno | **1: la telefonata 6 interrompe mentre si detta il numero di telefono (domanda 10)** |
+| Comprensione | 5, 5, 4, «no» (8: errori di lingua, numero richiesto due volte) | 5, **2**, 3, 4 |
+| Interruzione (prova 13) | 4, 4, 5, sì | 5, 4, non valutabile, 5 |
+| «Grazie» a metà: telefonata rimasta aperta | **1 chiusa su 4** (telefonata 1) | **4 chiuse su 4** (nella 7 bis mentre il chiamante diceva «Un'ultima cosa:») |
+| Chiusura finale con saluto | sì nelle 3 arrivate in fondo | non valutabile: nessuna arrivata in fondo |
+| Naturalezza | 3, 4, —, 3 | 4, 3, 3, 4 |
+
+- **Comprensione con B:** nella telefonata 3 alla domanda 2 («orario continuato o chiudete a pranzo?») l'agente ha risposto che non può cambiare gli orari, e non ha capito la domanda sui servizi; nella 6 ha detto di non poter far richiamare e poi, dopo il numero, che avrebbe fatto richiamare. Nella 7, prima del guasto, alla domanda 1 ha parlato di orari dei ristoranti. Le trascrizioni non sono salvate, quindi non si può dire se è la trascrizione a 80 ms o il modello [D].
+- **Con A:** errori di lingua di Small («Sì, fate orario continuato», «centraline telefoniche»), una risposta poco sensata alla domanda 2 (5), il numero richiesto dopo averlo già ricevuto (8).
+- **Numeri letti male dalla sintesi, con tutte e due:** «365» detto «tre sessantacinque» o in modo confuso (telefonate 2, 4, 5), il civico «86» innaturale (2). Non dipende dalla configurazione.
+
+**Conclusione [D]:**
+- B così com'è non va adottato: non è più veloce, chiude la telefonata su un «grazie» 4 volte su 4, e ha interrotto un numero dettato.
+- Il turno a 80 ms con le soglie «pronte» accorcia davvero l'attesa del turno, ma il silenzio di 350 ms è il sospetto principale del taglio sul numero dettato: le pause fra i gruppi di cifre sono proprio di quella durata.
+- 14B, a voce, perde con la sintesi quello che guadagna sulla prima parola. Il suo vantaggio di qualità di E2 era sulle funzioni del pilota, che l'agente IT Solutions non ha: questa prova non lo poteva vedere.
+- La regola di chiusura va ristretta per tutti e due i modelli (Small ha chiuso sul «grazie» 1 volta su 4).
+
+**Costo:** 9 telefonate, 40,5 minuti, circa $0,69 [D, a $0,017 al minuto].
 
 ## Passo 3. Regole del prompt
 
