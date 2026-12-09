@@ -187,6 +187,29 @@ Configurazione A (`config.yaml`, `mistral-small-2603`, turno 160 ms) con tutte l
 - **«Medico» al posto di «tecnico»** (telefonata 2): errore della trascrizione. La trascrizione realtime di Mistral accetta un elenco di parole da preferire (`contextBias` nel SDK); non è ancora usato dall'agente.
 - **«Fate orario continuato»** invece di «facciamo» (telefonata 1, già sentito stamattina): Small riprende il verbo della domanda. Rimedio possibile: una regola nello stile («parla dell'azienda in prima persona plurale: facciamo, siamo»).
 
+### Registrazioni 3CX delle 4 telefonate di verifica
+
+Stessa analisi delle registrazioni del mattino (`yarn analyze-recording --channels caller,agent --caller-threshold=-45 --min-speech 300`, solo numeri) [M]:
+
+| | Mattino, A (4 telefonate) | Mattino, B (4) | Verifica 1–3 | Verifica 4 |
+| --- | --- | --- | --- | --- |
+| Pausa sentita p50 / p95 | 2220 / 3140 ms | 2280 / 3300 ms | 2360 / 3380 ms | 2740 / 4660 ms |
+| Pause oltre 3 s | 4 su 63 | 4 su 53 | 4 su 47 | 9 su 18 in totale con la 4 |
+| Risposta più lunga dell'agente | fino a ~85 s | fino a ~53 s | 10,8–15,9 s | 8,7 s |
+| Pause dentro una risposta, p95 / massimo | 1600 / 10300 ms | — | 1080 / 1160 ms | 720 / 720 ms |
+| Agente che parte sopra il chiamante | 0 | 0 | 0 | 0 |
+
+- **Risposte corte:** la risposta più lunga scende da circa 85 s a 16 s. Nessuna risposta abbastanza lunga da mostrare il calo di volume: l'unica oltre i 12 s (16 s, telefonata 2) resta a −30,1 → −30,3 dBFS.
+- **Voce a blocchi:** le pause dentro una risposta non crescono (p95 1,1 s contro 1,6 s del mattino), quindi il passaggio da un blocco all'altro non aggiunge silenzi lunghi.
+- **Pausa sentita +140 ms nelle telefonate 1–3** rispetto ad A del mattino [M]. Lato agente 1721 contro 1608 ms: fine parlato → `eager_end` +42, modello +17, sintesi +11, prima parola → primo testo inviato alla sintesi circa +18 (i numeri e le parole brevi a fine pezzo aspettano il pezzo seguente). Nessuna tratta spiega da sola la differenza; il resto è variazione di Mistral fra mattino e pomeriggio [D]. La telefonata 4 è più lenta per i tre turni iniziali da 2,5 s.
+
+## Parole del settore e prima persona plurale (decisi dall'utente il 9 dicembre)
+
+Commit `7cdb2c0`. Build, lint e 218 test superati.
+
+- **`cascade.stt.contextBias`:** elenco di parole che la trascrizione deve preferire, mandato con la sessione prima del primo audio. La trascrizione realtime Voxtral 3 lo accetta; la lista deve restare corta, perché le voci occupano il contesto del modello insieme all'audio e una lista troppo lunga fa fallire la sessione (guida di migrazione di Mistral). Vuoto per default. Nei `config.yaml` e `config-f2.yaml` di prova (PC e server) 20 voci: tecnico, tecnici, assistenza tecnica, IT Solutions, centralino, centralini, VoIP, 3CX, firewall, Fortinet, Microsoft 365, Windows, server, rete, backup, cloud, sicurezza informatica, stampanti, preventivo, intervento. L'errore «medico» è capitato una volta: per decisione dell'utente non si ritesta al telefono.
+- **Prima persona plurale nello stile:** «Parla dell'azienda in prima persona plurale («facciamo», «siamo», «offriamo»), anche quando il cliente le dà del voi («fate», «siete»).».
+
 ## Passo 3. Regole del prompt
 
 ### Nel motore (`cascade-engine.ts`, valgono per tutte le configurazioni del ramo)
