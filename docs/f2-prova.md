@@ -151,6 +151,42 @@ Commit `02fac67`. Build, lint e 216 test superati.
 - **Lunghezza delle risposte:** fatto (sezione sopra). Resta da decidere se restringere nel `config.yaml` di prova la frase sulle «quattro o cinque frasi» alla sola richiesta esplicita di dettagli.
 - **Prova al telefono delle correzioni:** 3–4 telefonate con la configurazione A per sentire i numeri, il «grazie» e la chiusura (circa $0,08 l'una). La riconnessione si può provare solo simulando il guasto.
 
+## Prova al telefono delle correzioni (9 dicembre, 14:29–15:00)
+
+Configurazione A (`config.yaml`, `mistral-small-2603`, turno 160 ms) con tutte le correzioni (`4b58461`). Nel `config.yaml` di prova la frase sui servizi è stata ristretta per decisione dell'utente: «Solo se il chiamante chiede esplicitamente una descrizione dettagliata di tutti i servizi, rispondi con almeno quattro o cinque frasi.» (anche in `config-f2.yaml`, sul PC e sul server). Una persona, 4 telefonate, stessa scaletta, circa $0,30.
+
+| | 1 | 2 | 3 | 4 |
+| --- | --- | --- | --- | --- |
+| Chiamata | `agent-1590` | `agent-1592` | `agent-1594` | `agent-1596` |
+| Durata | 225 s | 245 s | 234 s | 241 s |
+| Lato agente p50 / p95 [M] | 1579 / 2259 | 1706 / 2303 | 1810 / 5310 | 2038 / 4253 |
+| Generazioni di voce / turni [M] | 19 / 17 | 20 / 17 | 19 / 17 | 21 / 17 |
+| Attese | 5 | 5 | 4 | 3 |
+| Tagli | 5 | 5 | 5 | 5 |
+| Comprensione | 5 | 3 | 5 | 2 |
+| Numeri | sì | sì | 5 | 4 |
+| Lunghezza (domanda 6) | 4 | 5 | 5 | sì |
+| Blocchi (pause, cambi di voce, volume) | 4 | 4 | 4 | «sì» |
+| Interruzione (prova 13) | 4 | 4 | sì | 5 |
+| «Grazie»: rimasto in linea | sì | sì | sì | sì |
+| «Un'ultima cosa» dopo il grazie | sì | sì | sì | sì |
+| Chiusura con saluto | sì | sì | sì | sì |
+| Naturalezza | 4 | 4 | 4 | 3 |
+
+**Risultati:**
+- **Chiusura risolta [M]:** 4 su 4 rimaste in linea dopo «Ah, ok, grazie.», 4 su 4 hanno risposto a «Un'ultima cosa», 4 su 4 chiuse dall'agente al saluto finale (`cascade_end_call` con `farewell: true`). Stamattina: chiuse sul «grazie» 1 su 4 con A e 4 su 4 con B.
+- **Telefonate più brevi [M]:** 225–245 s contro 270–343 s di stamattina con A, con la stessa scaletta. Caratteri sintetizzati 1783–2274 per telefonata contro 2660–4567. La descrizione dettagliata (prova 13) resta la risposta più lunga.
+- **Numeri [M, giudizio umano]:** «365» detto «trecentosessantacinque», indirizzo e numero di telefono detti bene. Il chiamante avrebbe preferito «tre sei cinque» per il prodotto, ma lo accetta.
+- **Voce a blocchi:** 1–3 risposte per telefonata divise in più generazioni [M]; voti 4, 4, 4. Nessun calo di volume segnalato.
+- **Telefonata 4, attese 3 [M]:** nei primi tre turni il primo audio è arrivato 2,5–2,8 s dopo la fine del turno, per lentezza di Mistral: sintesi 2,6 s e 2,5 s nei turni 1 e 3, modello 2,6 s nel turno 2. Poi i tempi sono tornati normali (0,5–0,7 s). Le prime due domande non sono state capite; le lunghezze trascritte (39 e 43 caratteri) sono quelle delle domande della scaletta, quindi il sospetto è il modello e non la trascrizione [D].
+- **Lato agente p50 1782 ms sulle 4 telefonate** contro 1608 di stamattina con A [M]: la telefonata 4 pesa; le prime due sono a 1579 e 1706.
+
+**Problemi rimasti, tutti nel contenuto e non nel motore:**
+- **Orari inventati** (telefonata 2: «dalle 9 alle 12», poi «chiusi anche dalle 13 alle 15»): il `config.yaml` di prova non ha gli orari. Rimedio già pronto: `cascade.llm.openingHours`, che in E2 ha portato le risposte sugli orari da 0 su 5 a 5 su 5 [M, E2].
+- **Marchi inventati** (telefonata 3: Palo Alto quando il cliente chiede di Fortinet): il prompt non dice con quali prodotti lavora l'azienda. Rimedio: l'elenco dei prodotti e servizi nelle istruzioni, con la regola di parlare solo di quelli.
+- **«Medico» al posto di «tecnico»** (telefonata 2): errore della trascrizione. La trascrizione realtime di Mistral accetta un elenco di parole da preferire (`contextBias` nel SDK); non è ancora usato dall'agente.
+- **«Fate orario continuato»** invece di «facciamo» (telefonata 1, già sentito stamattina): Small riprende il verbo della domanda. Rimedio possibile: una regola nello stile («parla dell'azienda in prima persona plurale: facciamo, siamo»).
+
 ## Passo 3. Regole del prompt
 
 ### Nel motore (`cascade-engine.ts`, valgono per tutte le configurazioni del ramo)
