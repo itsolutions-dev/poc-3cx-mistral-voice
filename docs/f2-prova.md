@@ -222,6 +222,19 @@ Commit `757e43f`. Build, lint e 225 test superati.
 - **Nel prompt, oltre allo stato di adesso:** l'orario della settimana («da lunedì a venerdì dalle 9:00 alle 13:00 e dalle 14:00 alle 18:00, chiusa dalle 13:00 alle 14:00; sabato e domenica chiusa. Chiusa nelle festività nazionali.») e le chiusure dei prossimi 14 giorni nei giorni che sarebbero aperti («giovedì 24 dicembre (per chiusura aziendale), venerdì 25 dicembre (per la festività: Natale)…»).
 - **Marchi e prodotti per categoria (`cascade.llm.catalog`):** il prompt elenca le categorie con i loro marchi e chiede di nominare solo quelli; se il cliente chiede un marchio che non c'è, l'agente dice che non lo trattiamo e propone quello della stessa categoria; se chiede di un marchio dell'elenco, parla solo di quello. Nel `config.yaml` un elenco plausibile, da confermare: firewall Fortinet; antivirus ESET, Bitdefender; centralini 3CX; telefoni Yealink, Snom; Microsoft 365; Windows, Windows Server; computer e server Dell, HP; reti Ubiquiti; backup Veeam, Synology; stampanti Kyocera, Brother.
 
+**Verifica con il modello (approvata, circa $0,01) [M]:** prompt IT Solutions del `config.yaml` costruito come nell'agente, `mistral-small-2603`, 11 domande × 5, una domanda per richiesta, risposte lette una per una.
+
+| Domanda (ora della prova) | Giuste |
+| --- | --- |
+| Siete aperti adesso? (mercoledì 10:00 / 13:30) | 5 / 5 |
+| A che ora chiudete a pranzo? · Il sabato siete aperti? · Il 25 aprile siete aperti? | 5 · 5 · 5 |
+| Domani siete aperti? (lunedì 7 dicembre, l'8 è festa) | 3 |
+| Il 24 e il 28 dicembre siete aperti? (domenica 20 dicembre; entrambi aperti) | 0 (4 dicono chiuso o «riapriamo il 5 gennaio») |
+| Palo Alto? · Fortinet? · Che antivirus usate? | 5 · 5 · 5 (Fortinet, ESET o Bitdefender) |
+| Vendete stampanti HP? (HP è in elenco per i computer) | 4 (una risposta «Sì, vendiamo HP») |
+
+Correzione (commit `4b32ca3`): il prompt ha ora i prossimi 14 giorni uno per uno, con l'orario o il motivo della chiusura («domani, martedì 8 dicembre: chiusa per la festività: Immacolata Concezione; …»), al posto del solo elenco delle chiusure; la regola dei marchi dice che un marchio vale solo per la sua categoria. Da verificare con lo stesso giro sulle tre domande deboli.
+
 ## Passo 3. Regole del prompt
 
 ### Nel motore (`cascade-engine.ts`, valgono per tutte le configurazioni del ramo)
