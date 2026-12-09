@@ -38,6 +38,7 @@ function validTimeZone(timeZone: string): boolean {
 export const PHONE_STYLE = 'Stai parlando al telefono: rispondi in frasi brevi e in testo semplice, senza elenchi, markdown, emoji o abbreviazioni. '
     + 'Di solito bastano una o due frasi, al massimo tre, salvo quando le istruzioni chiedono altro. '
     + 'Se la risposta completa sarebbe più lunga (per esempio un elenco di servizi), dai una sintesi in due o tre frasi e chiedi su cosa vuole sapere di più. '
+    + 'Parla dell\'azienda in prima persona plurale («facciamo», «siamo», «offriamo»), anche quando il cliente le dà del voi («fate», «siete»). '
     + 'Rispondi solo a quello che il cliente chiede e fermati: non offrire altro aiuto e non chiedere se ha bisogno di altro '
     + '(niente frasi come «se ha bisogno di altro chieda pure» o «posso aiutarla in altro?»), anche se lo hai fatto prima. '
     + 'Puoi chiederlo una sola volta, quando il cliente ti ringrazia o dice di aver finito.';
@@ -95,6 +96,13 @@ const cascadeSchema = z.object({
             minSilenceMs: z.number().int().positive().optional(),
             endTimeoutMs: z.number().int().positive().optional(),
         }).prefault({}),
+        /**
+         * Words and phrases the transcription should prefer (sector terms, product and company names),
+         * sent with the session before the first audio. F2 fix check call 2: "medico" heard instead of
+         * "tecnico". Keep it short: the entries share the model's context window with the audio, and a
+         * list over the limit makes the session fail (Mistral, Voxtral 3 migration guide). Empty = not sent.
+         */
+        contextBias: z.array(z.string().min(1).max(100)).max(100).default([]),
     }).prefault({}),
     /** eager_end: start the LLM on the eager end (speech waits for the confirmed end); end: wait for the end. */
     startOn: z.enum(['eager_end', 'end']).default('eager_end'),
@@ -119,7 +127,8 @@ const cascadeSchema = z.object({
          * managed engine, without these rules, did not do it). "Only if the caller seems to have
          * finished" was not enough: on call S1 of 2026-12-04 evening the model still offered help
          * at every answer. The exception is now an explicit event (thanks, goodbye).
-         * The length rule: F2 phone test, the answer to "Che servizi offrite alle aziende?" took
+         * The first person plural: on the F2 calls Small answered "Fate orario continuato" twice, taking the
+         * verb of the question. The length rule: F2 phone test, the answer to "Che servizi offrite alle aziende?" took
          * 166-792 characters (up to 53 s of voice). It gives way to explicit instructions (the test
          * prompt asks for four or five sentences on a detailed description, for the barge-in test).
          */

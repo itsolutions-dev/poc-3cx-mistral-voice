@@ -7,7 +7,7 @@ import type { PcmSink, PcmSource } from '../src/bridge/tcx-audio-interface.ts';
 import { parseConfig } from '../src/config.ts';
 import type { CascadeConfig } from '../src/config.ts';
 import { CascadeEngine } from '../src/engine/cascade/cascade-engine.ts';
-import { ToolCallAccumulator, mapSttEvent, mapTtsEvent, rawDoneUsage } from '../src/engine/cascade/mistral-adapters.ts';
+import { ToolCallAccumulator, mapSttEvent, mapTtsEvent, rawDoneUsage, sttSessionOptions } from '../src/engine/cascade/mistral-adapters.ts';
 import { firstSentenceLength } from '../src/engine/cascade/text.ts';
 import type { ChatMessage, LlmClient, LlmDelta, SttEvent, SttStream, ToolSpec, TtsEvent, TtsStream } from '../src/engine/cascade/ports.ts';
 import { SpeechOutput } from '../src/engine/cascade/speech-output.ts';
@@ -1125,6 +1125,17 @@ describe('config', () => {
         expect(config.cascade).toMatchObject({ endCall: { enabled: true, name: 'termina_chiamata' }, idle: { promptAfterMs: 10000, hangupAfterMs: 10000 }, llm: { timeZone: 'Europe/Rome' } });
         expect(() => cascadeConfig({ llm: { timeZone: 'Marte/Base' } })).toThrow();
         expect(TCX_FRAME_SAMPLES * (config.cascade.stt.sampleRate / 8000)).toBe(320);
+    });
+
+    it('sends the transcription context bias only when configured', () => {
+        expect(sttSessionOptions(cascadeConfig().stt, 'it')).not.toHaveProperty('contextBias');
+        const stt = cascadeConfig({ stt: { contextBias: ['tecnico', 'Microsoft 365'], turnDetection: { endThreshold: 0.4 } } }).stt;
+        expect(sttSessionOptions(stt, 'it')).toMatchObject({ language: 'it', contextBias: ['tecnico', 'Microsoft 365'], turnDetection: { endThreshold: 0.4 } });
+        expect(() => cascadeConfig({ stt: { contextBias: [''] } })).toThrow();
+    });
+
+    it('asks the model to speak for the company in the first person plural', () => {
+        expect(cascadeConfig().llm.phoneStyle).toContain('prima persona plurale');
     });
 });
 

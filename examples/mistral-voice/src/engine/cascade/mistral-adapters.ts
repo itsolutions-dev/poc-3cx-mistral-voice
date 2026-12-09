@@ -22,18 +22,22 @@ export function cascadeModels(config: PocConfig): CascadeModels {
     };
 }
 
+/** Session options of the realtime transcription, all sent before the first audio. Exported for tests. */
+export function sttSessionOptions(cfg: CascadeConfig['stt'], language: string) {
+    const turnDetection = Object.fromEntries(Object.entries(cfg.turnDetection).filter(([, v]) => v !== undefined));
+    return {
+        audioFormat: { encoding: 'pcm_s16le' as const, sampleRate: cfg.sampleRate },
+        language,
+        targetStreamingDelayMs: cfg.targetStreamingDelayMs,
+        turnDetection,
+        ...(cfg.contextBias.length > 0 ? { contextBias: cfg.contextBias } : {}),
+    };
+}
+
 export function createSttConnector(apiKey: string, server: Server, model: string, cfg: CascadeConfig['stt'], language: string): SttConnector {
     const client = new RealtimeTranscription({ apiKey, server });
-    const turnDetection = Object.fromEntries(Object.entries(cfg.turnDetection).filter(([, v]) => v !== undefined));
-    return async () => {
-        const connection = await client.connect(model, {
-            audioFormat: { encoding: 'pcm_s16le', sampleRate: cfg.sampleRate },
-            language,
-            targetStreamingDelayMs: cfg.targetStreamingDelayMs,
-            turnDetection,
-        });
-        return new MistralSttStream(connection);
-    };
+    const options = sttSessionOptions(cfg, language);
+    return async () => new MistralSttStream(await client.connect(model, options));
 }
 
 class MistralSttStream implements SttStream {

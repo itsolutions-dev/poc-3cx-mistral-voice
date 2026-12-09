@@ -41,6 +41,7 @@ cascade:
     targetStreamingDelayMs: 240  # 80-2400: lower = faster words, less accurate
     turnDetection: {}          # provider defaults: startThreshold 0.5, eagerEndThreshold 0.5,
                                # endThreshold 0.33, minSilenceMs 500, endTimeoutMs 3000
+    # contextBias: [tecnico, centralino, firewall, Microsoft 365]   # terms the transcription should prefer; keep it short
   startOn: eager_end           # start the LLM on the eager end; speech still waits for the end
   bargeIn:                     # caller voice over the agent: pause at once, decide with the transcript
     minWords: 2                # words that cancel an answer the caller was hearing ("sì" alone does not)
