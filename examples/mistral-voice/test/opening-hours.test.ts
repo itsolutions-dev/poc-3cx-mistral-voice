@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { easter, italianHolidays, openingState, parseRange, upcomingClosures, validateOpeningHours, weeklySummary } from '../src/engine/cascade/opening-hours.ts';
+import { calendar, easter, italianHolidays, openingState, parseRange, validateOpeningHours, weeklySummary } from '../src/engine/cascade/opening-hours.ts';
 import type { OpeningHours } from '../src/engine/cascade/opening-hours.ts';
 
 // DBE pilot test data: Mon-Fri 9-13 and 14:30-18, Saturday 9-12:30, Sunday closed.
@@ -94,12 +94,13 @@ describe('holidays, closures and the weekly timetable', () => {
         expect(openingState(winter, at('2027-01-04T10:00'), TZ)).toContain('aperta');
     });
 
-    it('lists the weekly timetable grouping equal days, and the closures of the next two weeks', () => {
+    it('lists the weekly timetable grouping equal days, and the next two weeks day by day', () => {
         expect(weeklySummary(office)).toBe('Orari settimanali: da lunedì a venerdì dalle 9:00 alle 13:00 e dalle 14:00 alle 18:00, chiusa dalle 13:00 alle 14:00; sabato e domenica chiusa. Chiusa nelle festività nazionali.');
-        expect(upcomingClosures(office, at('2026-12-20T10:00'), TZ)).toBe('Chiusure nei prossimi 14 giorni: giovedì 24 dicembre (per chiusura aziendale), venerdì 25 dicembre (per la festività: Natale), venerdì 1 gennaio (per la festività: Capodanno).');
-        // Saturday 26 December is a holiday but the office is closed on Saturdays anyway: not listed.
-        expect(upcomingClosures(office, at('2026-12-20T10:00'), TZ)).not.toContain('26 dicembre');
-        expect(upcomingClosures(office, at('2026-11-10T10:00'), TZ)).toBe('');
+        const cal = calendar(office, at('2026-12-20T10:00'), TZ);
+        expect(cal).toMatch(/^Orari dei prossimi 14 giorni, giorno per giorno: domani, lunedì 21 dicembre: dalle 9:00 alle 13:00 e dalle 14:00 alle 18:00, chiusa dalle 13:00 alle 14:00; /);
+        expect(cal).toContain('giovedì 24 dicembre: chiusa per chiusura aziendale; venerdì 25 dicembre: chiusa per la festività: Natale; sabato 26 dicembre: chiusa per la festività: Santo Stefano; domenica 27 dicembre: chiusa; lunedì 28 dicembre: dalle 9:00');
+        expect(cal).toContain('venerdì 1 gennaio: chiusa per la festività: Capodanno;');
+        expect(cal).toMatch(/domenica 3 gennaio: chiusa\.$/);
     });
 
     it('rejects malformed closures', () => {

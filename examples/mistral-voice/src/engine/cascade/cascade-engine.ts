@@ -7,7 +7,7 @@ import { callerHangup, recordCallError, round2 } from '../voice-engine.ts';
 import type { EngineCall, VoiceEngine } from '../voice-engine.ts';
 import { SpeechOutput } from './speech-output.ts';
 import { SpeakableText } from './spoken-numbers.ts';
-import { openingState, upcomingClosures, weeklySummary } from './opening-hours.ts';
+import { calendar, openingState, weeklySummary } from './opening-hours.ts';
 import { countWords, firstSentenceLength, isFarewell, sameWords, toolName } from './text.ts';
 import type { ChatMessage, LlmClient, LlmToolCall, SttConnector, SttEvent, SttStream, ToolSpec, TtsConnector, TtsEvent, TtsStream } from './ports.ts';
 
@@ -866,8 +866,7 @@ class CascadeCall {
         const date = `\n\nData e ora attuali: ${this.dateFormat.format(wallNow)} (fuso orario ${this.cfg.llm.timeZone}).`;
         const hours = this.cfg.llm.openingHours;
         const tz = this.cfg.llm.timeZone;
-        const upcoming = hours === undefined ? '' : upcomingClosures(hours, wallNow, tz);
-        const opening = hours === undefined ? '' : ` ${weeklySummary(hours)} ${openingState(hours, wallNow, tz)}${upcoming === '' ? '' : ` ${upcoming}`}`;
+        const opening = hours === undefined ? '' : ` ${weeklySummary(hours)} ${openingState(hours, wallNow, tz)} ${calendar(hours, wallNow, tz)}`;
         const endCall = this.cfg.endCall.enabled ? ` ${this.cfg.endCall.prompt.replaceAll('{name}', this.cfg.endCall.name)}` : '';
         const catalog = catalogText(this.cfg.llm.catalog);
         const system: ChatMessage = { role: 'system', content: `${this.deps.settings.instructions}${catalog}\n\n${this.cfg.llm.phoneStyle} ${this.cfg.llm.limits}${endCall}${date}${opening}${welcome}` };
@@ -1635,6 +1634,8 @@ export function catalogText(catalog: CascadeConfig['llm']['catalog']): string {
     if (catalog === undefined || catalog.length === 0) return '';
     const lines = catalog.map((c) => `- ${c.category}: ${c.brands.join(', ')}`).join('\n');
     return `\n\nProdotti e marchi che trattiamo, per categoria:\n${lines}\n`
-        + 'Nomina solo questi marchi e prodotti, ognuno nella sua categoria. Se il cliente chiede un marchio o un prodotto che non è nell\'elenco, '
-        + 'di\' che non lo trattiamo e, se c\'è, proponi quello che trattiamo nella stessa categoria. Se chiede di un marchio dell\'elenco, parla solo di quello.';
+        + 'Nomina solo questi marchi e prodotti. Ogni marchio vale solo per la sua categoria: se il cliente chiede un marchio per una categoria in cui non è elencato '
+        + '(per esempio stampanti di un marchio che trattiamo solo per i computer), di\' che per quella categoria non lo trattiamo. '
+        + 'Se il cliente chiede un marchio o un prodotto che non è nell\'elenco, di\' che non lo trattiamo e, se c\'è, proponi quello che trattiamo nella stessa categoria. '
+        + 'Se chiede di un marchio dell\'elenco, parla solo di quello.';
 }

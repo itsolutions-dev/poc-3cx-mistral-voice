@@ -683,9 +683,10 @@ describe('CascadeEngine', () => {
         const system = llm.requests[0]?.[0]?.content ?? '';
         expect(system).toContain('Orari settimanali: lunedì e martedì dalle 9:00 alle 13:00; da mercoledì a domenica chiusa. Chiusa nelle festività nazionali.');
         expect(system).toContain('Adesso la sede è aperta, fino alle 13:00.');
-        expect(system).toContain('Chiusure nei prossimi 14 giorni: martedì 8 dicembre (per la festività: Immacolata Concezione)');
+        expect(system).toContain('Orari dei prossimi 14 giorni, giorno per giorno: domani, martedì 8 dicembre: chiusa per la festività: Immacolata Concezione; mercoledì 9 dicembre: chiusa;');
+        expect(system).toContain('lunedì 14 dicembre: dalle 9:00 alle 13:00;');
         expect(system).toContain('- Firewall: Fortinet\n- Centralini telefonici: 3CX, Yealink');
-        expect(system).toContain('Nomina solo questi marchi e prodotti');
+        expect(system).toContain('Ogni marchio vale solo per la sua categoria');
         t.hangup.abort();
         await t.done;
     });

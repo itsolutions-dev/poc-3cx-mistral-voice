@@ -193,18 +193,24 @@ export function weeklySummary(hours: OpeningHours): string {
     return `Orari settimanali: ${parts.join('; ')}.${holidays}`;
 }
 
-/** Closed days in the next `days` days that would otherwise be open, with their reason. */
-export function upcomingClosures(hours: OpeningHours, now: Date, timeZone: string, days = 14): string {
+/**
+ * The next `days` days one by one, with their hours or why they are closed: the model reads the
+ * answer to «il 24 siete aperti?» instead of working out the date (F2 bench check: questions on
+ * a given date wrong 4 times out of 5 with only the weekly hours and the closures).
+ */
+export function calendar(hours: OpeningHours, now: Date, timeZone: string, days = 14): string {
     const { day: today } = localParts(now, timeZone);
     const [y, m, d] = today.date.split('-').map(Number);
     const items: string[] = [];
     for (let offset = 1; offset <= days; offset++) {
         const next = dayAt(y ?? 0, m ?? 1, d ?? 1, offset);
+        const ranges = rangesOf(hours, next);
         const reason = closedReason(hours, next);
-        if (reason === null || (hours.weekly[next.weekday] ?? []).length === 0) continue;
-        items.push(`${DAY_NAMES[next.weekday]} ${next.day} ${MONTHS[next.month - 1] ?? ''}${reason === '' ? '' : ` (${reason})`}`);
+        const state = ranges.length > 0 ? describeRanges(ranges) : `chiusa${reason === null || reason === '' ? '' : ` ${reason}`}`;
+        const label = `${offset === 1 ? 'domani, ' : ''}${DAY_NAMES[next.weekday]} ${next.day} ${MONTHS[next.month - 1] ?? ''}`;
+        items.push(`${label}: ${state}`);
     }
-    return items.length === 0 ? '' : `Chiusure nei prossimi ${days} giorni: ${items.join(', ')}.`;
+    return `Orari dei prossimi ${days} giorni, giorno per giorno: ${items.join('; ')}.`;
 }
 
 /**
