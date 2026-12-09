@@ -99,7 +99,7 @@ const FULL_LIMITS = 'Sei l\'unico assistente virtuale di questa chiamata e la tu
 const SHORT_STYLE = 'Sei al telefono: frasi brevi, testo semplice, niente elenchi, markdown, emoji o abbreviazioni. Rispondi solo alla domanda e fermati: non offrire altro aiuto, salvo una volta quando il cliente ringrazia o ha finito.';
 const SHORT_LIMITS = 'Sei l\'unico assistente, voce fissa. Trasferisci solo ai reparti elencati; non fare cose senza una funzione.';
 
-export const PROMPT_VARIANTS = ['full', 'short', 'f2'] as const;
+export const PROMPT_VARIANTS = ['full', 'short', 'f2', 'f2-prev'] as const;
 export type PromptVariant = (typeof PROMPT_VARIANTS)[number];
 
 const dateFormat = new Intl.DateTimeFormat('it-IT', { timeZone: 'Europe/Rome', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -111,11 +111,17 @@ export function formatNow(date: Date): string {
 /**
  * full and short: the layout of the phase-0b agent (instructions, phone style + limits, date,
  * welcome). f2: built by the agent's own systemPrompt (src/engine/cascade/prompt.ts), in its order:
- * instructions, phone style + limits, date + opening state, closing rule, welcome.
+ * instructions, phone style + limits, date + opening state, closing rule, welcome. f2-prev: the same
+ * text in the order of 90c43d9 (closing rule after the limits), to compare the two orders.
  */
 export function systemPrompt(variant: PromptVariant, now: Date): string {
     const date = `\n\nData e ora attuali: ${formatNow(now)} (fuso orario Europe/Rome).`;
     const welcome = `\n\nHai già salutato il cliente dicendo: "${WELCOME}"`;
+    if (variant === 'f2-prev') {
+        // The f2 prompt in the order of 90c43d9 (before the prototype integration): closing rule right after the limits.
+        const endCall = endCallPrompt(END_CALL_PROMPT, END_CALL, THANKS_REPLY);
+        return `${F2_INSTRUCTIONS}\n\n${PHONE_STYLE} ${FULL_LIMITS} ${endCall}${date} ${openingState(BRANCH_HOURS, now, 'Europe/Rome')}${welcome}`;
+    }
     if (variant === 'f2') {
         return agentSystemPrompt({
             instructions: F2_INSTRUCTIONS,

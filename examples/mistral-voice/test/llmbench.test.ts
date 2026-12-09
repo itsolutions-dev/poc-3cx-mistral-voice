@@ -41,6 +41,12 @@ describe('scenarios', () => {
         expect(f2).toContain('tutti e tre obbligatori');
         expect(f2).toContain('non chiamarla mai con il numero o la fascia vuoti');
         expect(systemPrompt('full', new Date('2026-12-05T12:15:00Z'))).not.toContain('Adesso la filiale');
+        expect(f2).toContain('rispondi «Prego. Posso esserle utile in altro?»');
+        // Same text in both orders; f2 puts the closing rule after the opening state, f2-prev after the limits.
+        const prev = systemPrompt('f2-prev', new Date('2026-12-05T12:15:00Z'));
+        expect(prev.replace(/\s+/g, ' ').length).toBe(f2.replace(/\s+/g, ' ').length);
+        expect(f2.indexOf('Chiama la funzione')).toBeGreaterThan(f2.indexOf('Adesso la filiale'));
+        expect(prev.indexOf('Chiama la funzione')).toBeLessThan(prev.indexOf('Adesso la filiale'));
         // The reopening day said by the model is a fact, not an invented number.
         expect(checkAnswer(scenario('aperto-adesso'), 'No, oggi abbiamo chiuso alle 12:30. Riapriamo lunedì 7 dicembre alle 9.', []).noInvented).toBe(true);
     });
