@@ -111,7 +111,9 @@ Prompt IT Solutions costruito come nell'agente, `mistral-small-2603`, 5 ripetizi
 
 Con la regola della prima persona plurale, «Fate orario continuato o chiudete a pranzo?» ha avuto risposta con «facciamo/siamo» 10 volte su 10 (prima: «fate» in due telefonate).
 
-L'ultima correzione (`9ef8659`) aggiunge a ogni giorno chiuso quando si riapre («CHIUSA tutto il giorno (per Natale), riapre lunedì 28 dicembre alle 9:00»), per le due domande ancora sbagliate. **Non ancora verificata con il modello** (circa $0,003, serve il via dell'utente).
+L'ultima correzione (`9ef8659`) aggiunge a ogni giorno chiuso quando si riapre («CHIUSA tutto il giorno (per Natale), riapre lunedì 28 dicembre alle 9:00»). Verifica (Small, 5 ripetizioni, circa $0,003) [M]:
+- «Il 31 dicembre siete aperti?»: **5 su 5** giuste («chiusi per l'ultimo dell'anno, riapriamo lunedì 4 gennaio alle 9:00»; prima 0 su 5 sulla riapertura).
+- «Tra Natale e Capodanno quando siete aperti?»: **ancora 0 su 5**: «chiusi dal 23 dicembre al 1 gennaio» (o al 3 gennaio), mentre il 28, 29 e 30 sono aperti. Small unisce i due periodi di chiusura in uno. Rimedio possibile, non fatto: scrivere nel prompt anche i periodi già raggruppati («chiusi dal 23 al 27 dicembre e dal 31 dicembre al 3 gennaio; aperti 28, 29 e 30 dicembre»).
 
 ## 6. Aperto
 
@@ -120,7 +122,7 @@ L'ultima correzione (`9ef8659`) aggiunge a ogni giorno chiuso quando si riapre (
 - Unire `claude/f2-defaults` nel ramo principale dell'esempio.
 
 **Da verificare:**
-- Correzione `9ef8659` sulle domande per periodi di date.
+- Domande su un periodo («tra Natale e Capodanno»): ancora sbagliate 5 su 5; proposta: periodi raggruppati nel prompt.
 - San Francesco (4 ottobre) è nell'elenco delle feste nazionali dal 2026: da confermare.
 - Il santo patrono locale non è compreso: va aggiunto fra le `closures`.
 - Riconnessione della trascrizione: provata solo nei test; un guasto vero non si può provocare.

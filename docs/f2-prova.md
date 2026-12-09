@@ -247,7 +247,7 @@ Correzione (commit `4b32ca3`): il prompt ha ora i prossimi 14 giorni uno per uno
 | Tra Natale e Capodanno quando siete aperti? (28–30 aperti) | circa 1 | 0 («chiusi dal 23 dicembre al 1 gennaio») |
 | Vendete stampanti HP? | 5 («per le stampanti trattiamo Kyocera e Brother») | — |
 
-Commit `9ef8659`: ogni giorno chiuso del calendario dice quando si riapre. Non ancora verificato con il modello. Il riepilogo per l'orchestratore è in `docs/f2-report.md`.
+Commit `9ef8659`: ogni giorno chiuso del calendario dice quando si riapre. Verifica (5 ripetizioni, circa $0,003) [M]: «il 31 dicembre?» 5 su 5 con la riapertura giusta (lunedì 4 gennaio); «tra Natale e Capodanno?» ancora 0 su 5 («chiusi dal 23 dicembre al 1 gennaio»): Small unisce i due periodi di chiusura. Il riepilogo per l'orchestratore è in `docs/f2-report.md`.
 
 ## Passo 3. Regole del prompt
 
