@@ -13,11 +13,14 @@ export interface CascadeModels {
     tts: string;
 }
 
+/** Chat model of the cascade when neither cascade.llm.model nor mistral.llmModel is set (F2 config A). */
+export const CASCADE_LLM_MODEL = 'mistral-small-2603';
+
 /** Model names after the fallbacks to the managed-session settings. */
 export function cascadeModels(config: PocConfig): CascadeModels {
     return {
         stt: config.cascade.stt.model,
-        llm: config.cascade.llm.model ?? config.mistral.llmModel ?? 'mistral-small-latest',
+        llm: config.cascade.llm.model ?? config.mistral.llmModel ?? CASCADE_LLM_MODEL,
         tts: config.cascade.tts.model ?? config.mistral.tts.model ?? 'voxtral-mini-tts-3',
     };
 }

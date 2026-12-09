@@ -92,8 +92,12 @@ const cascadeSchema = z.object({
         model: z.string().min(1).default('voxtral-mini-transcribe-realtime-3'),
         /** Rate sent to transcription; caller audio is 8 kHz and is upsampled (8000 = sent as is). */
         sampleRate: sampleRateSchema.default(16000),
-        /** Transcription streaming delay (documented range 80-2400 ms): lower is faster, less accurate. */
-        targetStreamingDelayMs: z.number().int().min(80).max(2400).default(240),
+        /**
+         * Transcription streaming delay (documented range 80-2400 ms): lower is faster, less accurate.
+         * 160: phase 0b tuning (160 better than 240, 120 not) and F2 phone test (2026-12-09, config A,
+         * kept over 80 ms with "ready" thresholds, which was not faster end to end and cut a dictated number).
+         */
+        targetStreamingDelayMs: z.number().int().min(80).max(2400).default(160),
         /** Turn detection thresholds; omitted fields keep the provider defaults. */
         turnDetection: z.object({
             startThreshold: z.number().min(0).max(1).optional(),
@@ -120,10 +124,10 @@ const cascadeSchema = z.object({
      * only after the confirmation. Off by default: it costs the characters of discarded answers.
      */
     speculativeTts: z.boolean().default(false),
-    /** After `turn.end`, wait this long for transcript words that lag the turn events. */
-    endSettleMs: z.number().int().min(0).default(150),
+    /** After `turn.end`, wait this long for transcript words that lag the turn events (50: phase 0b tuning, F2 config A). */
+    endSettleMs: z.number().int().min(0).default(50),
     llm: z.object({
-        /** Defaults to mistral.llmModel, then mistral-small-latest. */
+        /** Defaults to mistral.llmModel, then mistral-small-2603 (pinned: F2 config A; -latest can change under us). */
         model: z.string().min(1).optional(),
         temperature: z.number().min(0).max(1.5).default(0.3),
         maxTokens: z.number().int().positive().default(300),

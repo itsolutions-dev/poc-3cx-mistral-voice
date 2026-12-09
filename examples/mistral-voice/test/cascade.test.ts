@@ -7,7 +7,7 @@ import type { PcmSink, PcmSource } from '../src/bridge/tcx-audio-interface.ts';
 import { parseConfig } from '../src/config.ts';
 import type { CascadeConfig } from '../src/config.ts';
 import { CascadeEngine } from '../src/engine/cascade/cascade-engine.ts';
-import { ToolCallAccumulator, mapSttEvent, mapTtsEvent, rawDoneUsage, sttSessionOptions } from '../src/engine/cascade/mistral-adapters.ts';
+import { ToolCallAccumulator, mapSttEvent, mapTtsEvent, cascadeModels, rawDoneUsage, sttSessionOptions } from '../src/engine/cascade/mistral-adapters.ts';
 import { firstSentenceLength } from '../src/engine/cascade/text.ts';
 import type { ChatMessage, LlmClient, LlmDelta, SttEvent, SttStream, ToolSpec, TtsEvent, TtsStream } from '../src/engine/cascade/ports.ts';
 import { SpeechOutput } from '../src/engine/cascade/speech-output.ts';
@@ -1149,6 +1149,15 @@ describe('config', () => {
         expect(config.cascade).toMatchObject({ endCall: { enabled: true, name: 'termina_chiamata' }, idle: { promptAfterMs: 10000, hangupAfterMs: 10000 }, llm: { timeZone: 'Europe/Rome' } });
         expect(() => cascadeConfig({ llm: { timeZone: 'Marte/Base' } })).toThrow();
         expect(TCX_FRAME_SAMPLES * (config.cascade.stt.sampleRate / 8000)).toBe(320);
+    });
+
+    it('defaults to the configuration kept after the F2 phone test (A)', () => {
+        const config = parseConfig({ pbxBase: 'https://pbx.example.com', agent: { appId: 'aiagent' }, mistral: { instructions: 'x', tts: { voiceId: 'v' } } });
+        expect(config.cascade.stt.targetStreamingDelayMs).toBe(160);
+        expect(config.cascade.stt.turnDetection).toEqual({});
+        expect(config.cascade.endSettleMs).toBe(50);
+        expect(cascadeModels(config).llm).toBe('mistral-small-2603');
+        expect(cascadeModels({ ...config, mistral: { ...config.mistral, llmModel: 'ministral-14b-2512' } }).llm).toBe('ministral-14b-2512');
     });
 
     it('sends the transcription context bias only when configured', () => {

@@ -38,7 +38,7 @@ cascade:
   stt:
     model: voxtral-mini-transcribe-realtime-3
     sampleRate: 16000          # 8000 sends 3CX audio as is, 16000 upsamples x2 (both accepted, same words: preflight 2026-12-03)
-    targetStreamingDelayMs: 240  # 80-2400: lower = faster words, less accurate
+    targetStreamingDelayMs: 160  # 80-2400: lower = faster words, less accurate (default 160: tuning 0b, F2 phone test)
     turnDetection: {}          # provider defaults: startThreshold 0.5, eagerEndThreshold 0.5,
                                # endThreshold 0.33, minSilenceMs 500, endTimeoutMs 3000
     # contextBias: [tecnico, centralino, firewall, Microsoft 365]   # terms the transcription should prefer; keep it short
@@ -47,9 +47,9 @@ cascade:
     minWords: 2                # words that cancel an answer the caller was hearing ("sì" alone does not)
     resumeAfterMs: 1500        # only the local VAD heard something (no transcription turn): resume after this
   # traceStt: true            # stt_trace events: kind and length of each transcription event, no text
-  endSettleMs: 150             # after turn.end, wait for transcript words that lag the turn events
+  endSettleMs: 50              # after turn.end, wait for transcript words that lag the turn events (default 50)
   llm:
-    # model: mistral-small-2603   # defaults to mistral.llmModel
+    # model: mistral-small-2603   # defaults to mistral.llmModel, then mistral-small-2603
     temperature: 0.3
     maxTokens: 300
     # limits: "..."            # appended to the system prompt: no transfer, no other voice or name (see src/config.ts)
