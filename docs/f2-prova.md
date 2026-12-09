@@ -235,6 +235,20 @@ Commit `757e43f`. Build, lint e 225 test superati.
 
 Correzione (commit `4b32ca3`): il prompt ha ora i prossimi 14 giorni uno per uno, con l'orario o il motivo della chiusura («domani, martedì 8 dicembre: chiusa per la festività: Immacolata Concezione; …»), al posto del solo elenco delle chiusure; la regola dei marchi dice che un marchio vale solo per la sua categoria. Da verificare con lo stesso giro sulle tre domande deboli.
 
+**Chiusure aziendali e nuove verifiche (decise dall'utente il 9 dicembre sera) [M]:** orari confermati da lunedì a venerdì, sabato e domenica chiusi; marchi confermati; chiusure ogni anno il 23, 24, 25 e 31 dicembre, l'1 e il 6 gennaio, con il motivo, in `config.yaml` e `config-f2.yaml` (PC e server). Tre giri con Small, 5 ripetizioni, risposte lette una per una (circa $0,013 in tutto):
+
+| Domanda | Calendario in una frase (`4b32ca3`) | Una riga per giorno, 21 giorni (`2155765`) |
+| --- | --- | --- |
+| Siete aperti adesso? · Domani siete aperti? (vigilia dell'8) | 5 · 5 | 5 · 5 |
+| Il 23 dicembre? | 5 | — |
+| Il 24 e il 28 dicembre? (28 aperto) | 0 | 5 |
+| Il 31 dicembre? | 5 chiuso; riapertura sbagliata o assente 5 | 5 chiuso; «riapriamo venerdì 1 gennaio» 3 |
+| Il 6 gennaio? | 5 chiuso; «martedì 7 gennaio» 4 (è giovedì) | 5, giorno giusto |
+| Tra Natale e Capodanno quando siete aperti? (28–30 aperti) | circa 1 | 0 («chiusi dal 23 dicembre al 1 gennaio») |
+| Vendete stampanti HP? | 5 («per le stampanti trattiamo Kyocera e Brother») | — |
+
+Commit `9ef8659`: ogni giorno chiuso del calendario dice quando si riapre. Non ancora verificato con il modello. Il riepilogo per l'orchestratore è in `docs/f2-report.md`.
+
 ## Passo 3. Regole del prompt
 
 ### Nel motore (`cascade-engine.ts`, valgono per tutte le configurazioni del ramo)
