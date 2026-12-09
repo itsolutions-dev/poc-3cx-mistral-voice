@@ -1,4 +1,4 @@
-import { END_CALL_PROMPT } from '../config.ts';
+import { END_CALL_PROMPT, PHONE_STYLE } from '../config.ts';
 import { openingState } from '../engine/cascade/opening-hours.ts';
 import type { OpeningHours } from '../engine/cascade/opening-hours.ts';
 import type { ChatMessage, ToolSpec } from '../engine/cascade/ports.ts';
@@ -8,7 +8,7 @@ import type { ChatMessage, ToolSpec } from '../engine/cascade/ports.ts';
  * system prompt has the same parts as the agent's (cascade-engine buildMessages): the
  * instructions, the phone style and limits, the date and time, the welcome already
  * spoken. Instructions and limits here are the pilot's (branch data, real functions);
- * phoneStyle is the agent's default, unchanged.
+ * phoneStyle is the agent's default (PHONE_STYLE from src/config.ts).
  */
 
 export const BRANCH = {
@@ -52,11 +52,8 @@ export function branchText(): string {
     ].join('\n');
 }
 
-/** cascade.llm.phoneStyle default (src/config.ts), unchanged. */
-export const PHONE_STYLE = 'Stai parlando al telefono: rispondi in frasi brevi e in testo semplice, senza elenchi, markdown, emoji o abbreviazioni. '
-    + 'Rispondi solo a quello che il cliente chiede e fermati: non offrire altro aiuto e non chiedere se ha bisogno di altro '
-    + '(niente frasi come «se ha bisogno di altro chieda pure» o «posso aiutarla in altro?»), anche se lo hai fatto prima. '
-    + 'Puoi chiederlo una sola volta, quando il cliente ti ringrazia o dice di aver finito.';
+/** cascade.llm.phoneStyle default (src/config.ts). */
+export { PHONE_STYLE };
 
 export const WELCOME = 'Buongiorno, sono l\'assistente virtuale della filiale DBE di Cremona. Come posso aiutarla?';
 export const END_CALL = 'termina_chiamata';

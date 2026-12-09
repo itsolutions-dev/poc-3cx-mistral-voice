@@ -34,6 +34,14 @@ function validTimeZone(timeZone: string): boolean {
     }
 }
 
+/** cascade.llm.phoneStyle default (also used by llm-bench). */
+export const PHONE_STYLE = 'Stai parlando al telefono: rispondi in frasi brevi e in testo semplice, senza elenchi, markdown, emoji o abbreviazioni. '
+    + 'Di solito bastano una o due frasi, al massimo tre, salvo quando le istruzioni chiedono altro. '
+    + 'Se la risposta completa sarebbe più lunga (per esempio un elenco di servizi), dai una sintesi in due o tre frasi e chiedi su cosa vuole sapere di più. '
+    + 'Rispondi solo a quello che il cliente chiede e fermati: non offrire altro aiuto e non chiedere se ha bisogno di altro '
+    + '(niente frasi come «se ha bisogno di altro chieda pure» o «posso aiutarla in altro?»), anche se lo hai fatto prima. '
+    + 'Puoi chiederlo una sola volta, quando il cliente ti ringrazia o dice di aver finito.';
+
 /**
  * cascade.endCall.prompt default; `{name}` is the function name. F2 phone test (2026-12-09): with
  * "Un semplice «grazie» non chiude la telefonata" both models still hung up on "Ah, ok, grazie."
@@ -111,13 +119,11 @@ const cascadeSchema = z.object({
          * managed engine, without these rules, did not do it). "Only if the caller seems to have
          * finished" was not enough: on call S1 of 2026-12-04 evening the model still offered help
          * at every answer. The exception is now an explicit event (thanks, goodbye).
+         * The length rule: F2 phone test, the answer to "Che servizi offrite alle aziende?" took
+         * 166-792 characters (up to 53 s of voice). It gives way to explicit instructions (the test
+         * prompt asks for four or five sentences on a detailed description, for the barge-in test).
          */
-        phoneStyle: z.string().default(
-            'Stai parlando al telefono: rispondi in frasi brevi e in testo semplice, senza elenchi, markdown, emoji o abbreviazioni. '
-                + 'Rispondi solo a quello che il cliente chiede e fermati: non offrire altro aiuto e non chiedere se ha bisogno di altro '
-                + '(niente frasi come «se ha bisogno di altro chieda pure» o «posso aiutarla in altro?»), anche se lo hai fatto prima. '
-                + 'Puoi chiederlo una sola volta, quando il cliente ti ringrazia o dice di aver finito.',
-        ),
+        phoneStyle: z.string().default(PHONE_STYLE),
         /**
          * Appended after phoneStyle: what the agent cannot do. Without it the model promised a
          * female assistant and then answered with the same voice as "Lisa" (call of 2026-12-03).
@@ -145,6 +151,12 @@ const cascadeSchema = z.object({
          * numbers digit by digit): F2 phone test, Voxtral read "365" as "tre sessantacinque".
          */
         spokenNumbers: z.boolean().default(true),
+        /**
+         * A long reply is spoken as several generations, each closed at the first sentence end after
+         * this many characters (about two or three sentences). F2 phone test: in 3 of 6 replies longer
+         * than 35 s the voice faded by 8-10 dB from start to end. 0 = one generation per reply.
+         */
+        chunkChars: z.number().int().min(0).default(220),
     }).prefault({}),
     /**
      * Barge-in while the agent speaks: the speech is paused at once and cancelled only when

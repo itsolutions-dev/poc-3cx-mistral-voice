@@ -115,6 +115,12 @@ interface Reply {
     flushed: boolean;
     /** Numbers in words for the synthesis (cascade.tts.spokenNumbers); null = text as written. */
     speech: SpeakableText | null;
+    /** Characters sent in the current speech generation (cascade.tts.chunkChars). */
+    genChars: number;
+    /** How the text sent so far ends: a sentence end, followed or not by a space. */
+    genTail: 'none' | 'punct' | 'punct_space';
+    /** Generations of this reply closed before its last one, whose `done` has not come yet. */
+    chunksOpen: number;
     metrics: {
         startedOn: 'eager_end' | 'end';
         eagerEndAt: number | null;
@@ -225,6 +231,8 @@ class CascadeCall {
     private readonly turnTts = { specDiscarded: 0, reopened: 0 };
     /** The speech generation in progress on the connection: characters sent, samples received (tts_usage). */
     private readonly ttsGen = { chars: 0, samples: 0 };
+    /** Characters of the generations closed on the connection whose `done` has not come yet, in order. */
+    private flushedChars: number[] = [];
     private sttDone: { resolve: () => void; promise: Promise<void> };
     private readonly usage = {
         sttBytes: 0, sttAudioSeconds: null as number | null, llmRequests: 0, promptTokens: 0, completionTokens: 0, ttsChars: 0, ttsSamples: 0,
@@ -727,6 +735,9 @@ class CascadeCall {
             heldAudio: [],
             flushed: false,
             speech: this.cfg.tts.spokenNumbers ? new SpeakableText() : null,
+            genChars: 0,
+            genTail: 'none',
+            chunksOpen: 0,
             metrics: {
                 startedOn: speculative ? 'eager_end' : 'end',
                 eagerEndAt: null,
@@ -937,6 +948,9 @@ class CascadeCall {
         reply.ttsDone = false;
         reply.flushed = false;
         if (reply.speech !== null) reply.speech = new SpeakableText();
+        reply.genChars = 0;
+        reply.genTail = 'none';
+        reply.chunksOpen = 0;
         reply.metrics.ttsStartAt = null;
         reply.metrics.ttsFirstAudioAt = null;
     }
@@ -946,9 +960,75 @@ class CascadeCall {
         // Converted before any await: the pieces must go through in the order they were written.
         const text = reply.speech === null ? written : reply.speech.push(written);
         if (text === '') return;
+        const parts = this.splitGenerations(reply, text);
         const tts = await this.ttsReady;
         if (tts === null || reply.cancelled || tts !== this.tts) return;
-        await this.sendSpeech(reply, tts, text);
+        await this.sendParts(reply, tts, parts);
+    }
+
+    /**
+     * cascade.tts.chunkChars: a long reply is spoken as several generations, each closed at the
+     * first sentence end after `chunkChars` characters. F2 phone test: in 3 of 6 replies longer than
+     * 35 s the voice faded by 8-10 dB from start to end. Returns the pieces of `text`, one per
+     * generation (the first continues the current one). Only for a confirmed reply: the audio of an
+     * unconfirmed one is held, generation by generation.
+     */
+    private splitGenerations(reply: Reply, text: string): string[] {
+        const limit = this.cfg.tts.chunkChars;
+        const parts: string[] = [];
+        let rest = text;
+        if (limit > 0 && reply.confirmed) {
+            // The sentence ended with the previous piece.
+            if (reply.genChars >= limit && (reply.genTail === 'punct_space' || (reply.genTail === 'punct' && /^\s/.test(rest))) && rest.trim() !== '') {
+                parts.push('');
+                rest = rest.trimStart();
+                reply.genChars = 0;
+            }
+            for (;;) {
+                const end = /[.!?…](?=\s+\S)/gu;
+                let cut = -1;
+                for (let m = end.exec(rest); m !== null; m = end.exec(rest)) {
+                    if (reply.genChars + m.index + 1 >= limit) {
+                        cut = m.index + 1;
+                        break;
+                    }
+                }
+                if (cut < 0) break;
+                parts.push(rest.slice(0, cut));
+                rest = rest.slice(cut).trimStart();
+                reply.genChars = 0;
+            }
+        }
+        parts.push(rest);
+        reply.genChars += rest.length;
+        reply.genTail = /[.!?…]\s+$/u.test(rest) ? 'punct_space' : /[.!?…]$/u.test(rest) ? 'punct' : rest.trim() === '' ? reply.genTail : 'none';
+        return parts;
+    }
+
+    /**
+     * Sends the pieces, closing a generation between two. The calls are made back to back: the
+     * SDK writes each message to the WebSocket when called, so they go out in this order.
+     */
+    private async sendParts(reply: Reply, tts: TtsStream, parts: string[]): Promise<void> {
+        const sends: Promise<void>[] = [];
+        parts.forEach((part, i) => {
+            if (i > 0) sends.push(this.closeGeneration(reply, tts, false));
+            if (part !== '') sends.push(this.sendSpeech(reply, tts, part));
+        });
+        await Promise.all(sends);
+    }
+
+    /** Closes the generation on the connection; `final`: the last one of the reply. */
+    private async closeGeneration(reply: Reply, tts: TtsStream, final: boolean): Promise<void> {
+        if (!final) reply.chunksOpen++;
+        // Characters of each closed generation, for its tts_usage (the next one may start before its done).
+        this.flushedChars.push(this.ttsGen.chars);
+        this.ttsGen.chars = 0;
+        try {
+            await tts.flush();
+        } catch (err) {
+            if (!reply.cancelled) this.onTtsFailure(err);
+        }
     }
 
     private async sendSpeech(reply: Reply, tts: TtsStream, text: string): Promise<void> {
@@ -991,15 +1071,10 @@ class CascadeCall {
     private async flushSpeech(reply: Reply): Promise<void> {
         // A number held at the end of the text ("alle 13.") is spoken now.
         const tail = reply.speech === null ? '' : reply.speech.end();
+        const parts = tail === '' ? [] : this.splitGenerations(reply, tail);
         const tts = await this.ttsReady;
         if (tts === null || reply.cancelled || tts !== this.tts) return;
-        if (tail !== '') await this.sendSpeech(reply, tts, tail);
-        if (reply.cancelled || tts !== this.tts) return;
-        try {
-            await tts.flush();
-        } catch (err) {
-            if (!reply.cancelled) this.onTtsFailure(err);
-        }
+        await Promise.all([this.sendParts(reply, tts, parts), this.closeGeneration(reply, tts, true)]);
     }
 
     private setTts(tts: TtsStream): void {
@@ -1044,6 +1119,11 @@ class CascadeCall {
                     this.recordTtsUsage(event, false);
                     this.output.endUtterance();
                     if (reply !== null && !reply.cancelled && !reply.ttsDone) {
+                        // One of the reply's generations before its last (cascade.tts.chunkChars).
+                        if (reply.chunksOpen > 0) {
+                            reply.chunksOpen--;
+                            continue;
+                        }
                         reply.ttsDone = true;
                         this.recordTurn(reply);
                     }
@@ -1066,12 +1146,11 @@ class CascadeCall {
             callId: this.call.callId,
             usage: event.usage?.value ?? null,
             usageSource: event.usage?.source ?? 'none',
-            charsSent: this.ttsGen.chars,
+            charsSent: this.flushedChars.shift() ?? this.ttsGen.chars,
             audioMs: round2((this.ttsGen.samples / this.cfg.tts.sampleRate) * 1000),
             speculative,
         };
         this.call.recorder.record(record);
-        this.ttsGen.chars = 0;
         this.ttsGen.samples = 0;
     }
 
@@ -1089,6 +1168,7 @@ class CascadeCall {
         // The generation in progress is lost with the connection: no done, no tts_usage for it.
         this.ttsGen.chars = 0;
         this.ttsGen.samples = 0;
+        this.flushedChars = [];
         this.usage.ttsReopened++;
         this.turnTts.reopened++;
         const spec = this.specTtsReply;

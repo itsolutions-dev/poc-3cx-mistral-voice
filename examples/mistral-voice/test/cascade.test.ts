@@ -879,6 +879,50 @@ describe('CascadeEngine', () => {
         await t.done;
     });
 
+    it('speaks a long reply as several generations, each closed at a sentence end (cascade.tts.chunkChars)', async () => {
+        const llm = new FakeLlm([[
+            { kind: 'text', text: 'Facciamo assistenza ' }, { kind: 'text', text: 'su computer e reti.' },
+            { kind: 'text', text: ' Installiamo centralini. Curiamo la sicurezza ' }, { kind: 'text', text: 'informatica.' },
+            { kind: 'text', text: ' Su cosa vuole sapere di più?' },
+        ]]);
+        const t = setup({ llm, cascade: cascadeConfig({ tts: { chunkChars: 30 } }) });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Che servizi offrite?' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 1);
+        expect(t.tts().generations).toEqual([
+            'Facciamo assistenza su computer e reti.',
+            'Installiamo centralini. Curiamo la sicurezza informatica.',
+            'Su cosa vuole sapere di più?',
+        ]);
+        expect(t.ttsConnections).toHaveLength(1);
+        // One tts_usage per generation, with its own characters; one turn, after the last.
+        expect(t.recorder.ofType('tts_usage').map((u) => u.charsSent)).toEqual([39, 57, 28]);
+        expect(t.recorder.ofType('cascade_turn')[0]).toMatchObject({ cancelled: false, agentChars: 126 });
+        t.hangup.abort();
+        expect(await t.done).toBe('caller_hangup');
+    });
+
+    it('closes a generation at a sentence end that ends a streamed piece', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Siamo in via Roma, a Cremona.' }, { kind: 'text', text: ' Il parcheggio è in piazza.' }]]);
+        const t = setup({ llm, cascade: cascadeConfig({ tts: { chunkChars: 20 } }) });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Dove siete?' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 1);
+        expect(t.tts().generations).toEqual(['Siamo in via Roma, a Cremona.', 'Il parcheggio è in piazza.']);
+        t.hangup.abort();
+        await t.done;
+    });
+
+    it('hangs up only after the last generation of a long goodbye', async () => {
+        const llm = new FakeLlm([[
+            { kind: 'text', text: 'Grazie a lei per la chiamata. Le auguro una buona giornata. Arrivederci.' },
+            { kind: 'tool_calls', calls: [{ id: 'e1', name: 'termina_chiamata', arguments: '{}' }] },
+        ]]);
+        const t = setup({ llm, cascade: cascadeConfig({ tts: { chunkChars: 20 } }) });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'È tutto, arrivederci.' }, { kind: 'turn_end', reason: 'threshold' });
+        expect(await t.done).toBe('agent_hangup');
+        expect(t.tts().generations).toEqual(['Grazie a lei per la chiamata.', 'Le auguro una buona giornata.', 'Arrivederci.']);
+        expect(t.recorder.ofType('tts_usage')).toHaveLength(3);
+    });
+
     it('reconnects the transcription after an error and asks the caller to repeat the turn it cut', async () => {
         const llm = new FakeLlm([[{ kind: 'text', text: 'Apriamo alle 9.' }]]);
         const t = setup({ llm, welcome: 'Buongiorno.' });
