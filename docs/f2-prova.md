@@ -87,6 +87,48 @@ Una persona, telefonate alla cieca nell'ordine A B B A A B B A, scaletta dell'Ap
 
 **Costo:** 9 telefonate, 40,5 minuti, circa $0,69 [D, a $0,017 al minuto].
 
+### Le registrazioni 3CX delle 9 telefonate
+
+`yarn analyze-recording --channels caller,agent --caller-threshold=-45 --min-speech 300` su ogni registrazione stereo (chiamante a sinistra, agente a destra); solo numeri, nessuna trascrizione. La registrazione `n` è la chiamata dell'agente `agent-(n+1)`.
+
+**Pausa sentita dal chiamante (fine della domanda → inizio della risposta), senza i casi dubbi [M]:**
+
+| | A (63 pause) | B (59 pause) |
+| --- | --- | --- |
+| p50 / p95 | 2220 / 3140 ms | 2240 / 3300 ms |
+| Pause oltre 3 s | 4 | 4 |
+
+Al telefono le due configurazioni si sentono uguali: il guadagno sul turno di B si perde nella sintesi, come nei dati dell'agente. Fra il lato agente (1,6–1,7 s) e la pausa registrata (2,2 s) ci sono circa 0,55 s di percorso 3CX e di differenza fra i due VAD [M].
+
+**Cosa mostrano le registrazioni [M]:**
+
+- **Nessuna partenza dell'agente sopra la voce del chiamante** in nessuna delle 9 telefonate. Il «taglio» della telefonata 6 (numero dettato): l'ultimo pezzo di parlato del chiamante finisce a 156,0 s, l'agente parte a 158,7 s e la chiamata si chiude a 166,6 s. L'agente non ha parlato sopra: ha preso la fine del turno durante la dettatura, ha risposto e ha chiuso, quindi la telefonata è finita alla domanda 10 [D, dal turno di 28 caratteri e dalla chiusura dell'agente].
+- **Risposte lunghissime con tutti e due i modelli:** la risposta più lunga per telefonata va da 366 a 1318 caratteri, cioè da 24 a circa 85 secondi di voce. Il sesto turno (di solito la domanda 6, i servizi) supera i 400 caratteri in 7 telefonate su 9.
+- **Il volume della voce cala in alcune risposte lunghe:** in 3 delle 6 risposte oltre i 35 s (telefonate 3, 4 e 7, da 39 a 52 s) il livello scende di circa 8–10 dB dall'inizio alla fine (per esempio da −28,4 a −38,3 dBFS); nelle altre risposte resta entro 2,5 dB. Succede con tutti e due i modelli, quindi è la sintesi su una generazione lunga [D]. È il «decadimento del volume» sentito nella telefonata 7: una risposta di 792 caratteri, 53 s di audio. Il guasto della trascrizione è arrivato alla fine di quella risposta.
+- **Chiusura sul «grazie», telefonata 7 bis:** il saluto dell'agente finisce a 287,98 s, il chiamante riparte a 287,78 s («Un'ultima cosa»), la chiamata cade a 289,3 s, 1,3 s dopo la fine del saluto nella registrazione (`afterSpeechMs` di 0,8 s più il percorso 3CX): l'agente non guardava se il chiamante parlava.
+
+## Correzioni dopo la prova (passi 1, 2 e 3 proposti, decisi dall'utente il 9 dicembre)
+
+Commit `373c49c`. Build, lint e 213 test superati.
+
+1. **Riconnessione della trascrizione (`cascade.sttRecovery`).** Un errore della trascrizione, o la connessione chiusa, non fa più cadere la chiamata. L'agente apre una nuova connessione (tentativi dopo 0; 0,5; 1; 2 s, poi ogni 2 s). Se dopo 1,5 s non è tornata dice «Mi scusi, ho un piccolo problema tecnico. Un attimo, per favore.»; quando torna chiede di ripetere, solo se si era scusato o se il chiamante stava parlando. Dopo 15 s senza trascrizione saluta («…La preghiamo di richiamare tra qualche minuto. Arrivederci.») e chiude. Durante la riconnessione il controllo del silenzio è sospeso. Evento `stt_recovery`. I test simulano l'errore della telefonata 7, l'invio che fallisce, il servizio giù per due tentativi e il servizio che non torna.
+2. **Chiusura della chiamata (`cascade.endCall`).**
+   - La regola nel prompt dice cosa rispondere a un «grazie» semplice: «Prego. Posso esserle utile in altro?». Verifica con `llm-bench`, prompt `f2`, 5 scenari di chiusura × 5 ripetizioni × 2 modelli ($0,01 a giro, due giri) [M]:
+
+     | | Small | 14B |
+     | --- | --- | --- |
+     | «Ah, grazie.» e «Ah, ok, perfetto, grazie.»: chiamata chiusa | 0 su 10 | 0 su 10 (prima 7 su 11) |
+     | Congedo («arrivederci», «a posto così. Buona giornata», «grazie, è tutto»): chiamata chiusa | 8 su 15 | 13 su 15 |
+
+     Il primo giro chiedeva «chiedi se può esserti utile in altro» e Small diceva «Può esserti utile in altro?», dando del tu: la frase ora è data parola per parola.
+   - **Rete di sicurezza nel motore.** Se l'ultimo turno del chiamante non contiene un congedo (`endCall.farewells`), dopo il saluto l'agente aspetta 2,5 s invece di 0,8. Se il chiamante parla durante l'attesa, la chiamata resta aperta e il modello lo sa (il risultato della funzione diventa «la chiamata resta aperta»). Se il chiamante si è congedato ma il modello ha salutato senza chiamare la funzione (Small, 7 su 15), dopo 4 s di silenzio l'agente chiude (`farewellSilenceMs`). Evento `cascade_end_call`.
+   - **Trovato nella verifica [M]:** 14B a volte scrive la funzione come testo dopo il saluto («Arrivederci!termina_chiamata(){}```json…», ripetuto fino al limite dei token): 4 risposte su 30 di congedo nei due giri. Al telefono la sintesi leggerebbe quel testo. Con Small non succede; è un motivo in più per non adottare 14B così com'è.
+3. **Numeri in parole per la sintesi (`cascade.tts.spokenNumbers`, attivo per default).** Prima della sintesi «365» diventa «trecentosessantacinque», «86» «ottantasei», «14:30» «quattordici e trenta», «1.500» «millecinquecento», «20%» «venti per cento»; numeri di telefono, numeri con lo 0 davanti e di 5 o più cifre (CAP, codici) sono letti cifra per cifra, a gruppi. Le cifre attaccate a lettere («3CX», «H24») restano come sono. Il testo arriva a pezzi: un numero spezzato fra due pezzi («Microsoft 3» + «65») viene riunito. La cronologia del modello resta con le cifre. Non è ancora stato ascoltato al telefono.
+
+**Da decidere [D]:**
+- **Lunghezza delle risposte:** le risposte di 40–85 s sono troppo lunghe per il telefono e fanno calare il volume della sintesi. Proposta: una regola sulla lunghezza nel prompt (per esempio al massimo due o tre frasi, poi chiedere se vuole altri dettagli) e, nel motore, una nuova generazione di sintesi ogni due o tre frasi, che riparte dal volume pieno.
+- **Prova al telefono delle correzioni:** 3–4 telefonate con la configurazione A per sentire i numeri, il «grazie» e la chiusura (circa $0,08 l'una). La riconnessione si può provare solo simulando il guasto.
+
 ## Passo 3. Regole del prompt
 
 ### Nel motore (`cascade-engine.ts`, valgono per tutte le configurazioni del ramo)
