@@ -125,8 +125,30 @@ Commit `373c49c`. Build, lint e 213 test superati.
    - **Trovato nella verifica [M]:** 14B a volte scrive la funzione come testo dopo il saluto («Arrivederci!termina_chiamata(){}```json…», ripetuto fino al limite dei token): 4 risposte su 30 di congedo nei due giri. Al telefono la sintesi leggerebbe quel testo. Con Small non succede; è un motivo in più per non adottare 14B così com'è.
 3. **Numeri in parole per la sintesi (`cascade.tts.spokenNumbers`, attivo per default).** Prima della sintesi «365» diventa «trecentosessantacinque», «86» «ottantasei», «14:30» «quattordici e trenta», «1.500» «millecinquecento», «20%» «venti per cento»; numeri di telefono, numeri con lo 0 davanti e di 5 o più cifre (CAP, codici) sono letti cifra per cifra, a gruppi. Le cifre attaccate a lettere («3CX», «H24») restano come sono. Il testo arriva a pezzi: un numero spezzato fra due pezzi («Microsoft 3» + «65») viene riunito. La cronologia del modello resta con le cifre. Non è ancora stato ascoltato al telefono.
 
+## Lunghezza delle risposte e voce a blocchi (decisi dall'utente il 9 dicembre)
+
+Commit `02fac67`. Build, lint e 216 test superati.
+
+- **Regola nello stile telefonico (`cascade.llm.phoneStyle`):** «Di solito bastano una o due frasi, al massimo tre, salvo quando le istruzioni chiedono altro. Se la risposta completa sarebbe più lunga (per esempio un elenco di servizi), dai una sintesi in due o tre frasi e chiedi su cosa vuole sapere di più.». Cede alle istruzioni esplicite: il prompt di prova di IT Solutions chiede «almeno quattro o cinque frasi» per una descrizione dettagliata dei servizi (la prova 13, interruzione), e il modello lo applicava anche alla domanda 6. `llm-bench` ora usa lo stesso testo dell'agente invece di una copia.
+- **Voce a blocchi (`cascade.tts.chunkChars`, 220):** una risposta lunga è detta in più generazioni sulla stessa connessione, tagliate alla prima fine di frase dopo 220 caratteri. Le risposte brevi restano una generazione, quindi la prima parola non cambia. Non ancora ascoltata al telefono: resta da sentire se il volume riparte pieno e se fra i blocchi c'è una pausa o un cambio di intonazione.
+
+**Verifica della regola [M]:** prompt IT Solutions del `config.yaml` di prova, `mistral-small-2603`, una domanda per richiesta (domande 1–9, 12 e 13 della scaletta), stile vecchio e nuovo alternati, 3 ripetizioni, 66 richieste, circa $0,015. Caratteri della risposta, tre ripetizioni:
+
+| Domanda | Stile vecchio | Stile nuovo |
+| --- | --- | --- |
+| 6. Che servizi offrite alle aziende? | 639 / 713 / 710 | 340 / 306 / 359 |
+| 7. Centralini telefonici? | 308 / 363 / 299 | 257 / 270 / 264 |
+| 8. Tempi di intervento? | 360 / 290 / 256 | 267 / 162 / 278 |
+| 12. Microsoft 365 e Fortinet? | 288 / 309 / 290 | 259 / 151 / 190 |
+| 13. Descrizione dettagliata (4–5 frasi chieste dal prompt) | 462 / 553 / 720 | 448 / 443 / 510 |
+| 1–5 e 9 (orari, indirizzo, parcheggio, richiamata) | 34–192 | 39–150 |
+
+- La domanda 6 scende a circa metà (da ~45 a ~22 secondi di voce): tre frasi, l'ultima chiede su cosa vuole sapere di più. La 13 resta lunga, come chiede il prompt di prova.
+- Le risposte di 250–350 caratteri sono ancora 15–20 secondi di voce [D]. Restano sopra i 220 caratteri, quindi la voce a blocchi le divide in due.
+- Il modello chiude spesso con «Se vuole sapere di più su questo servizio, mi dica pure» anche dopo una risposta breve [M, domanda 7].
+
 **Da decidere [D]:**
-- **Lunghezza delle risposte:** le risposte di 40–85 s sono troppo lunghe per il telefono e fanno calare il volume della sintesi. Proposta: una regola sulla lunghezza nel prompt (per esempio al massimo due o tre frasi, poi chiedere se vuole altri dettagli) e, nel motore, una nuova generazione di sintesi ogni due o tre frasi, che riparte dal volume pieno.
+- **Lunghezza delle risposte:** fatto (sezione sopra). Resta da decidere se restringere nel `config.yaml` di prova la frase sulle «quattro o cinque frasi» alla sola richiesta esplicita di dettagli.
 - **Prova al telefono delle correzioni:** 3–4 telefonate con la configurazione A per sentire i numeri, il «grazie» e la chiusura (circa $0,08 l'una). La riconnessione si può provare solo simulando il guasto.
 
 ## Passo 3. Regole del prompt
