@@ -866,7 +866,7 @@ class CascadeCall {
         const date = `\n\nData e ora attuali: ${this.dateFormat.format(wallNow)} (fuso orario ${this.cfg.llm.timeZone}).`;
         const hours = this.cfg.llm.openingHours;
         const tz = this.cfg.llm.timeZone;
-        const opening = hours === undefined ? '' : ` ${weeklySummary(hours)} ${openingState(hours, wallNow, tz)} ${calendar(hours, wallNow, tz)}`;
+        const opening = hours === undefined ? '' : ` ${weeklySummary(hours)} ${openingState(hours, wallNow, tz)}\n\n${calendar(hours, wallNow, tz)}`;
         const endCall = this.cfg.endCall.enabled ? ` ${this.cfg.endCall.prompt.replaceAll('{name}', this.cfg.endCall.name)}` : '';
         const catalog = catalogText(this.cfg.llm.catalog);
         const system: ChatMessage = { role: 'system', content: `${this.deps.settings.instructions}${catalog}\n\n${this.cfg.llm.phoneStyle} ${this.cfg.llm.limits}${endCall}${date}${opening}${welcome}` };

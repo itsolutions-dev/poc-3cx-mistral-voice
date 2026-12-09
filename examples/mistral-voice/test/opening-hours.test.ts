@@ -97,10 +97,12 @@ describe('holidays, closures and the weekly timetable', () => {
     it('lists the weekly timetable grouping equal days, and the next two weeks day by day', () => {
         expect(weeklySummary(office)).toBe('Orari settimanali: da lunedì a venerdì dalle 9:00 alle 13:00 e dalle 14:00 alle 18:00, chiusa dalle 13:00 alle 14:00; sabato e domenica chiusa. Chiusa nelle festività nazionali.');
         const cal = calendar(office, at('2026-12-20T10:00'), TZ);
-        expect(cal).toMatch(/^Orari dei prossimi 14 giorni, giorno per giorno: domani, lunedì 21 dicembre: dalle 9:00 alle 13:00 e dalle 14:00 alle 18:00, chiusa dalle 13:00 alle 14:00; /);
-        expect(cal).toContain('giovedì 24 dicembre: chiusa per chiusura aziendale; venerdì 25 dicembre: chiusa per la festività: Natale; sabato 26 dicembre: chiusa per la festività: Santo Stefano; domenica 27 dicembre: chiusa; lunedì 28 dicembre: dalle 9:00');
-        expect(cal).toContain('venerdì 1 gennaio: chiusa per la festività: Capodanno;');
-        expect(cal).toMatch(/domenica 3 gennaio: chiusa\.$/);
+        expect(cal).toMatch(/^Calendario dei prossimi 21 giorni, un giorno per riga; per una domanda su una data leggi la riga di quella data:\n- lunedì 21 dicembre \(domani\): APERTA dalle 9:00 alle 13:00 e dalle 14:00 alle 18:00\n/);
+        expect(cal).toContain('- giovedì 24 dicembre: CHIUSA tutto il giorno (per chiusura aziendale)\n- venerdì 25 dicembre: CHIUSA tutto il giorno (per la festività: Natale)\n- sabato 26 dicembre: CHIUSA tutto il giorno (per la festività: Santo Stefano)\n- domenica 27 dicembre: CHIUSA tutto il giorno\n- lunedì 28 dicembre: APERTA dalle 9:00');
+        expect(cal).toContain('- venerdì 1 gennaio: CHIUSA tutto il giorno (per la festività: Capodanno)');
+        expect(cal).toContain('- mercoledì 6 gennaio: CHIUSA tutto il giorno (per la festività: Epifania)');
+        expect(cal).toMatch(/- domenica 10 gennaio: CHIUSA tutto il giorno$/);
+        expect(cal.split('\n').filter((l) => l.startsWith('- ') && l.includes('APERTA')).every((l) => !l.includes('chiusa'))).toBe(true);
     });
 
     it('rejects malformed closures', () => {

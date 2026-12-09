@@ -194,23 +194,26 @@ export function weeklySummary(hours: OpeningHours): string {
 }
 
 /**
- * The next `days` days one by one, with their hours or why they are closed: the model reads the
- * answer to «il 24 siete aperti?» instead of working out the date (F2 bench check: questions on
- * a given date wrong 4 times out of 5 with only the weekly hours and the closures).
+ * The next `days` days one by one, one line each, with their hours or why they are closed: the
+ * model reads the answer to «il 24 siete aperti?» instead of working out the date. F2 bench
+ * checks: with only the weekly hours and the closures, questions on a given date were wrong 4
+ * times out of 5; with the days in one sentence, where open days also said «chiusa dalle 13:00
+ * alle 14:00», «il 24 e il 28?» was still wrong 5 of 5 (28 open, said closed). Open days now
+ * carry no «chiusa», closed days say CHIUSA, and 21 days reach the reopening after the holidays.
  */
-export function calendar(hours: OpeningHours, now: Date, timeZone: string, days = 14): string {
+export function calendar(hours: OpeningHours, now: Date, timeZone: string, days = 21): string {
     const { day: today } = localParts(now, timeZone);
     const [y, m, d] = today.date.split('-').map(Number);
-    const items: string[] = [];
+    const lines: string[] = [];
     for (let offset = 1; offset <= days; offset++) {
         const next = dayAt(y ?? 0, m ?? 1, d ?? 1, offset);
         const ranges = rangesOf(hours, next);
         const reason = closedReason(hours, next);
-        const state = ranges.length > 0 ? describeRanges(ranges) : `chiusa${reason === null || reason === '' ? '' : ` ${reason}`}`;
-        const label = `${offset === 1 ? 'domani, ' : ''}${DAY_NAMES[next.weekday]} ${next.day} ${MONTHS[next.month - 1] ?? ''}`;
-        items.push(`${label}: ${state}`);
+        const open = ranges.map((r) => `dalle ${clock(r.from)} alle ${clock(r.to)}`).join(' e ');
+        const state = ranges.length > 0 ? `APERTA ${open}` : `CHIUSA tutto il giorno${reason === null || reason === '' ? '' : ` (${reason})`}`;
+        lines.push(`- ${DAY_NAMES[next.weekday]} ${next.day} ${MONTHS[next.month - 1] ?? ''}${offset === 1 ? ' (domani)' : ''}: ${state}`);
     }
-    return `Orari dei prossimi ${days} giorni, giorno per giorno: ${items.join('; ')}.`;
+    return `Calendario dei prossimi ${days} giorni, un giorno per riga; per una domanda su una data leggi la riga di quella data:\n${lines.join('\n')}`;
 }
 
 /**
