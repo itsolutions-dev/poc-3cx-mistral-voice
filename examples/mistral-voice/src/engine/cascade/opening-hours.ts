@@ -202,14 +202,21 @@ export function weeklySummary(hours: OpeningHours): string {
  * carry no «chiusa», closed days say CHIUSA, and 21 days reach the reopening after the holidays.
  * Then «tra Natale e Capodanno quando siete aperti?» was still «chiusi dal 23 dicembre al 1
  * gennaio» 5 of 5 (28-30 open) and «il 31?» reopened on 1 January 3 of 5: each closed day now
- * says when the office reopens.
+ * says when the office reopens. With that, the period question was still 0 of 5 (Small merged
+ * the two closures): the calendar ends with the periods already grouped.
  */
 export function calendar(hours: OpeningHours, now: Date, timeZone: string, days = 21): string {
     const { day: today } = localParts(now, timeZone);
     const [y, m, d] = today.date.split('-').map(Number);
     const lines: string[] = [];
+    const span: { day: LocalDay; open: boolean; special: boolean }[] = [];
     for (let offset = 1; offset <= days; offset++) {
         const next = dayAt(y ?? 0, m ?? 1, d ?? 1, offset);
+        span.push({
+            day: next,
+            open: rangesOf(hours, next).length > 0,
+            special: closedReason(hours, next) !== null && (hours.weekly[next.weekday] ?? []).length > 0,
+        });
         const ranges = rangesOf(hours, next);
         const reason = closedReason(hours, next);
         const open = ranges.map((r) => `dalle ${clock(r.from)} alle ${clock(r.to)}`).join(' e ');
@@ -219,7 +226,41 @@ export function calendar(hours: OpeningHours, now: Date, timeZone: string, days 
             : `CHIUSA tutto il giorno${reason === null || reason === '' ? '' : ` (${reason})`}${reopens === '' ? '' : `, riapre ${reopens}`}`;
         lines.push(`- ${DAY_NAMES[next.weekday]} ${next.day} ${MONTHS[next.month - 1] ?? ''}${offset === 1 ? ' (domani)' : ''}: ${state}`);
     }
-    return `Calendario dei prossimi ${days} giorni, un giorno per riga; per una domanda su una data leggi la riga di quella data:\n${lines.join('\n')}`;
+    return `Calendario dei prossimi ${days} giorni, un giorno per riga; per una domanda su una data leggi la riga di quella data:\n${lines.join('\n')}${periods(span)}`;
+}
+
+/**
+ * The calendar's days grouped: closures longer than a weekend (runs of closed days with at least
+ * one holiday or business closure on a working day) and the runs of open days.
+ */
+function periods(span: readonly { day: LocalDay; open: boolean; special: boolean }[]): string {
+    const runs: { open: boolean; special: boolean; days: LocalDay[] }[] = [];
+    for (const s of span) {
+        const last = runs.at(-1);
+        if (last !== undefined && last.open === s.open) {
+            last.days.push(s.day);
+            last.special ||= s.special;
+        } else {
+            runs.push({ open: s.open, special: s.special, days: [s.day] });
+        }
+    }
+    const closed = runs.filter((r) => !r.open && r.special).map((r) => dayRange(r.days));
+    const open = runs.filter((r) => r.open).map((r) => dayRange(r.days));
+    const closedText = closed.length === 0 ? '' : `\nChiusure oltre al fine settimana: ${closed.join('; ')}.`;
+    const openText = open.length === 0 ? '' : `\nGiorni di apertura: ${open.join('; ')}.`;
+    return closed.length === 0 ? '' : `\n\nPeriodi, già raggruppati: per una domanda su più giorni o su un periodo usa queste righe.${closedText}${openText}`;
+}
+
+/** «mercoledì 6 gennaio», «lunedì 21 e martedì 22 dicembre», «da mercoledì 23 a domenica 27 dicembre», «da giovedì 31 dicembre a domenica 3 gennaio». */
+function dayRange(days: readonly LocalDay[]): string {
+    const first = days[0];
+    const last = days.at(-1);
+    if (first === undefined || last === undefined) return '';
+    const month = (x: LocalDay): string => MONTHS[x.month - 1] ?? '';
+    const full = (x: LocalDay): string => `${DAY_NAMES[x.weekday]} ${x.day} ${month(x)}`;
+    if (days.length === 1) return full(first);
+    const head = first.month === last.month ? `${DAY_NAMES[first.weekday]} ${first.day}` : full(first);
+    return days.length === 2 ? `${head} e ${full(last)}` : `da ${head} a ${full(last)}`;
 }
 
 /** «lunedì 28 dicembre alle 9:00»: the first opening after `day`, within 31 days; '' if none. */

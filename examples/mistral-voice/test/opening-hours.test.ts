@@ -102,7 +102,9 @@ describe('holidays, closures and the weekly timetable', () => {
         expect(cal).toContain(`- giovedì 24 dicembre: CHIUSA tutto il giorno (per chiusura aziendale), ${r28}\n- venerdì 25 dicembre: CHIUSA tutto il giorno (per la festività: Natale), ${r28}\n- sabato 26 dicembre: CHIUSA tutto il giorno (per la festività: Santo Stefano), ${r28}\n- domenica 27 dicembre: CHIUSA tutto il giorno, ${r28}\n- lunedì 28 dicembre: APERTA dalle 9:00`);
         expect(cal).toContain('- venerdì 1 gennaio: CHIUSA tutto il giorno (per la festività: Capodanno), riapre lunedì 4 gennaio alle 9:00');
         expect(cal).toContain('- mercoledì 6 gennaio: CHIUSA tutto il giorno (per la festività: Epifania), riapre giovedì 7 gennaio alle 9:00');
-        expect(cal).toMatch(/- domenica 10 gennaio: CHIUSA tutto il giorno, riapre lunedì 11 gennaio alle 9:00$/);
+        expect(cal).toContain('- domenica 10 gennaio: CHIUSA tutto il giorno, riapre lunedì 11 gennaio alle 9:00\n\nPeriodi, già raggruppati');
+        expect(cal).toContain('\nChiusure oltre al fine settimana: da giovedì 24 a domenica 27 dicembre; da venerdì 1 a domenica 3 gennaio; mercoledì 6 gennaio.');
+        expect(cal).toMatch(/\nGiorni di apertura: da lunedì 21 a mercoledì 23 dicembre; da lunedì 28 a giovedì 31 dicembre; lunedì 4 e martedì 5 gennaio; giovedì 7 e venerdì 8 gennaio\.$/);
         expect(cal.split('\n').filter((l) => l.startsWith('- ') && l.includes('APERTA')).every((l) => !l.includes('chiusa'))).toBe(true);
     });
 
