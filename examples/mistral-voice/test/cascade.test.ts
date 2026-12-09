@@ -683,7 +683,7 @@ describe('CascadeEngine', () => {
         const system = llm.requests[0]?.[0]?.content ?? '';
         expect(system).toContain('Orari settimanali: lunedì e martedì dalle 9:00 alle 13:00; da mercoledì a domenica chiusa. Chiusa nelle festività nazionali.');
         expect(system).toContain('Adesso la sede è aperta, fino alle 13:00.');
-        expect(system).toContain('- martedì 8 dicembre (domani): CHIUSA tutto il giorno (per la festività: Immacolata Concezione)\n- mercoledì 9 dicembre: CHIUSA tutto il giorno\n');
+        expect(system).toContain('- martedì 8 dicembre (domani): CHIUSA tutto il giorno (per la festività: Immacolata Concezione), riapre lunedì 14 dicembre alle 9:00\n- mercoledì 9 dicembre: CHIUSA tutto il giorno, riapre lunedì 14 dicembre alle 9:00\n');
         expect(system).toContain('- lunedì 14 dicembre: APERTA dalle 9:00 alle 13:00\n');
         expect(system).toContain('- Firewall: Fortinet\n- Centralini telefonici: 3CX, Yealink');
         expect(system).toContain('Ogni marchio vale solo per la sua categoria');

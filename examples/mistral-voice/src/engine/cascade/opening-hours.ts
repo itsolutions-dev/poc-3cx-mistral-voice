@@ -200,6 +200,9 @@ export function weeklySummary(hours: OpeningHours): string {
  * times out of 5; with the days in one sentence, where open days also said «chiusa dalle 13:00
  * alle 14:00», «il 24 e il 28?» was still wrong 5 of 5 (28 open, said closed). Open days now
  * carry no «chiusa», closed days say CHIUSA, and 21 days reach the reopening after the holidays.
+ * Then «tra Natale e Capodanno quando siete aperti?» was still «chiusi dal 23 dicembre al 1
+ * gennaio» 5 of 5 (28-30 open) and «il 31?» reopened on 1 January 3 of 5: each closed day now
+ * says when the office reopens.
  */
 export function calendar(hours: OpeningHours, now: Date, timeZone: string, days = 21): string {
     const { day: today } = localParts(now, timeZone);
@@ -210,10 +213,24 @@ export function calendar(hours: OpeningHours, now: Date, timeZone: string, days 
         const ranges = rangesOf(hours, next);
         const reason = closedReason(hours, next);
         const open = ranges.map((r) => `dalle ${clock(r.from)} alle ${clock(r.to)}`).join(' e ');
-        const state = ranges.length > 0 ? `APERTA ${open}` : `CHIUSA tutto il giorno${reason === null || reason === '' ? '' : ` (${reason})`}`;
+        const reopens = ranges.length > 0 ? '' : nextOpening(hours, next);
+        const state = ranges.length > 0
+            ? `APERTA ${open}`
+            : `CHIUSA tutto il giorno${reason === null || reason === '' ? '' : ` (${reason})`}${reopens === '' ? '' : `, riapre ${reopens}`}`;
         lines.push(`- ${DAY_NAMES[next.weekday]} ${next.day} ${MONTHS[next.month - 1] ?? ''}${offset === 1 ? ' (domani)' : ''}: ${state}`);
     }
     return `Calendario dei prossimi ${days} giorni, un giorno per riga; per una domanda su una data leggi la riga di quella data:\n${lines.join('\n')}`;
+}
+
+/** «lunedì 28 dicembre alle 9:00»: the first opening after `day`, within 31 days; '' if none. */
+function nextOpening(hours: OpeningHours, day: LocalDay): string {
+    const [y, m, d] = day.date.split('-').map(Number);
+    for (let offset = 1; offset <= 31; offset++) {
+        const next = dayAt(y ?? 0, m ?? 1, d ?? 1, offset);
+        const first = rangesOf(hours, next)[0];
+        if (first !== undefined) return `${DAY_NAMES[next.weekday]} ${next.day} ${MONTHS[next.month - 1] ?? ''} alle ${clock(first.from)}`;
+    }
+    return '';
 }
 
 /**

@@ -98,10 +98,11 @@ describe('holidays, closures and the weekly timetable', () => {
         expect(weeklySummary(office)).toBe('Orari settimanali: da lunedì a venerdì dalle 9:00 alle 13:00 e dalle 14:00 alle 18:00, chiusa dalle 13:00 alle 14:00; sabato e domenica chiusa. Chiusa nelle festività nazionali.');
         const cal = calendar(office, at('2026-12-20T10:00'), TZ);
         expect(cal).toMatch(/^Calendario dei prossimi 21 giorni, un giorno per riga; per una domanda su una data leggi la riga di quella data:\n- lunedì 21 dicembre \(domani\): APERTA dalle 9:00 alle 13:00 e dalle 14:00 alle 18:00\n/);
-        expect(cal).toContain('- giovedì 24 dicembre: CHIUSA tutto il giorno (per chiusura aziendale)\n- venerdì 25 dicembre: CHIUSA tutto il giorno (per la festività: Natale)\n- sabato 26 dicembre: CHIUSA tutto il giorno (per la festività: Santo Stefano)\n- domenica 27 dicembre: CHIUSA tutto il giorno\n- lunedì 28 dicembre: APERTA dalle 9:00');
-        expect(cal).toContain('- venerdì 1 gennaio: CHIUSA tutto il giorno (per la festività: Capodanno)');
-        expect(cal).toContain('- mercoledì 6 gennaio: CHIUSA tutto il giorno (per la festività: Epifania)');
-        expect(cal).toMatch(/- domenica 10 gennaio: CHIUSA tutto il giorno$/);
+        const r28 = 'riapre lunedì 28 dicembre alle 9:00';
+        expect(cal).toContain(`- giovedì 24 dicembre: CHIUSA tutto il giorno (per chiusura aziendale), ${r28}\n- venerdì 25 dicembre: CHIUSA tutto il giorno (per la festività: Natale), ${r28}\n- sabato 26 dicembre: CHIUSA tutto il giorno (per la festività: Santo Stefano), ${r28}\n- domenica 27 dicembre: CHIUSA tutto il giorno, ${r28}\n- lunedì 28 dicembre: APERTA dalle 9:00`);
+        expect(cal).toContain('- venerdì 1 gennaio: CHIUSA tutto il giorno (per la festività: Capodanno), riapre lunedì 4 gennaio alle 9:00');
+        expect(cal).toContain('- mercoledì 6 gennaio: CHIUSA tutto il giorno (per la festività: Epifania), riapre giovedì 7 gennaio alle 9:00');
+        expect(cal).toMatch(/- domenica 10 gennaio: CHIUSA tutto il giorno, riapre lunedì 11 gennaio alle 9:00$/);
         expect(cal.split('\n').filter((l) => l.startsWith('- ') && l.includes('APERTA')).every((l) => !l.includes('chiusa'))).toBe(true);
     });
 
