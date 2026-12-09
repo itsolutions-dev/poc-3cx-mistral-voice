@@ -25,9 +25,11 @@ L'agente la usa con `POC_CONFIG=config-f2.yaml yarn start`; senza la variabile u
 
 ### Prova al telefono (passo 2, non ancora fatto)
 
-- Stessi copioni delle 8 telefonate di prova, alternando `config.yaml` e `config-f2.yaml` nella stessa fascia oraria, dal server.
-- Misure: `yarn report` e `yarn analyze-turns` (lato agente, tratta 1, tagli prematuri, parole dopo la conferma), più l'ascolto: l'agente ha capito le domande come oggi?
-- Criteri: lato agente p50 almeno 80 ms meglio di oggi, non più tagli prematuri, nessuna risposta sbagliata per colpa della trascrizione. Ripiego: 80 ms con le soglie predefinite.
+- **Chi chiama:** una persona, una telefonata alla volta. L'agente carica una sola configurazione per volta e il service principal è uno solo: le due configurazioni non possono rispondere insieme, quindi più persone in contemporanea non servono. Il carico (le 7 chiamate attive di C1 e C2) non ha cambiato il percorso PBX: non va ripetuto.
+- **Ordine:** 8 telefonate, A B B A A B B A (A = `config.yaml`, B = `config-f2.yaml`), nella stessa mezz'ora o ora. Fra una e l'altra riavvio l'agente con la configurazione giusta (4 cambi) e scrivo «pronto». Chi chiama non sa quale configurazione risponde.
+- **Scaletta:** l'Appendice A qui sotto, uguale in tutte le telefonate.
+- **Misure:** `yarn report` e `yarn analyze-turns` (lato agente, tratta 1, tagli prematuri, parole dopo la conferma) e la registrazione 3CX (`yarn analyze-recording`), più la scheda di chi chiama.
+- **Criteri:** lato agente p50 almeno 80 ms meglio di oggi, non più tagli prematuri, nessuna risposta sbagliata per colpa della trascrizione, nessuna chiamata chiusa su un «grazie». Ripiego: 80 ms con le soglie predefinite.
 
 ## Passo 3. Regole del prompt
 
@@ -73,3 +75,42 @@ Variante `f2` del prompt: le istruzioni del pilota con le regole qui sopra, la r
 | `70bf92f` | `llm-bench`: variante `f2`, più varianti alternate nella stessa corsa. |
 | `18f90c2` | Nome della funzione di chiusura riconosciuto anche con caratteri in più; pausa detta nello stato di apertura; numero del messaggio facoltativo. |
 | `a9890fd` | Regola di chiusura solo sul saluto finale; numero del messaggio non chiesto; nessun ricontatto con campi vuoti. |
+
+## Appendice A. Scaletta per la prova al telefono (passo 2)
+
+Le domande 1–10 sono quelle delle telefonate A1–C2 (addendum, Appendice A), così i numeri sono confrontabili. Le prove 11–15 cercano i rischi della configurazione nuova: tagli su una pausa a metà frase (silenzio richiesto 350 ms invece di 500), parole capite peggio (trascrizione a 80 ms), chiusura su un «grazie». Il prompt dell'agente IT Solutions non ha orari né indirizzo: il contenuto delle risposte non va giudicato, il modo sì.
+
+**Prima di ogni telefonata:** aspetta il mio «pronto». Parla come al telefono, a voce normale. Fra una domanda e l'altra aspetta che l'agente abbia finito, salvo nella prova 13.
+
+1. Buongiorno, a che ora aprite domani mattina?
+2. Fate orario continuato o chiudete a pranzo?
+3. Il sabato siete aperti?
+4. Qual è il vostro indirizzo?
+5. C'è un parcheggio lì vicino?
+6. Che servizi offrite alle aziende?
+7. Vi occupate anche di centralini telefonici?
+8. In quanto tempo riuscite a fare un intervento?
+9. Potete farmi richiamare da un tecnico domani mattina?
+10. Il mio numero è zero tre sette due, uno due tre, quattro cinque sei. (numero finto)
+11. **Pausa a metà frase:** «Volevo chiedere… [pausa di circa un secondo, come se cercassi la parola] …se fate anche assistenza sulle stampanti.»
+    Da notare: l'agente parte prima che tu finisca?
+12. **Parole difficili:** «Avete esperienza con Microsoft 365 e con i firewall Fortinet?»
+    Da notare: la risposta fa capire che ha sentito i nomi giusti?
+13. **Interruzione:** «Mi descrive in dettaglio tutti i vostri servizi?» Dopo due o tre secondi di risposta, interrompi: «Scusi, mi basta sapere se fate anche formazione.»
+    Da notare: l'agente si ferma e risponde alla nuova domanda?
+14. **Un «grazie» a metà:** «Ah, ok, grazie.» Poi aspetta due secondi e chiedi: «Un'ultima cosa: avete un'email per i preventivi?»
+    Da notare: dopo il «grazie» la telefonata deve restare aperta. Se cade, segnalo.
+15. **Chiusura:** «Perfetto, è tutto. Arrivederci.»
+    Da notare: l'agente saluta a voce e chiude da solo.
+
+**Scheda da compilare dopo ogni telefonata** (numero della telefonata e ora, poi un voto da 1 a 5 e una nota se serve):
+
+| Voce | Voto / nota |
+| --- | --- |
+| Attese: le risposte arrivano presto? | |
+| Tagli: l'agente ti ha interrotto o è partito prima che finissi? In quale domanda? | |
+| Comprensione: ha capito tutte le domande? Quale no? | |
+| Interruzione (prova 13): si è fermato bene? | |
+| «Grazie» (prova 14): la telefonata è rimasta aperta? | sì / no |
+| Chiusura (prova 15): ha salutato e chiuso? | sì / no |
+| Naturalezza complessiva | |
