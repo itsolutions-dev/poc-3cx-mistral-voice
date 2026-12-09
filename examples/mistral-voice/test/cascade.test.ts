@@ -6,7 +6,9 @@ import { TcxAudioInterface } from '../src/bridge/tcx-audio-interface.ts';
 import type { PcmSink, PcmSource } from '../src/bridge/tcx-audio-interface.ts';
 import { parseConfig } from '../src/config.ts';
 import type { CascadeConfig } from '../src/config.ts';
-import { CascadeEngine } from '../src/engine/cascade/cascade-engine.ts';
+import { CascadeEngine, missingMessageFields } from '../src/engine/cascade/cascade-engine.ts';
+import { farewellsFor, phraseFor } from '../src/engine/cascade/phrases.ts';
+import { withoutItalianRule } from '../src/engine/cascade/prompt.ts';
 import { ToolCallAccumulator, mapSttEvent, mapTtsEvent, cascadeModels, rawDoneUsage, sttSessionOptions } from '../src/engine/cascade/mistral-adapters.ts';
 import { firstSentenceLength } from '../src/engine/cascade/text.ts';
 import type { ChatMessage, LlmClient, LlmDelta, SttEvent, SttStream, ToolSpec, TtsEvent, TtsStream } from '../src/engine/cascade/ports.ts';
@@ -216,6 +218,8 @@ class FakeTts implements TtsStream {
     readonly texts: string[] = [];
     readonly generations: string[] = [];
     closed = false;
+    /** Voice asked to the connector (undefined = the configured one). */
+    voice: string | undefined;
     private current = '';
     private readonly audioMs: number;
     /** true: `done` is sent only by `release()`, as for a generation still in progress. */
@@ -245,6 +249,9 @@ class FakeTts implements TtsStream {
         this.closed = true;
         this.queue.close();
         return Promise.resolve();
+    }
+    isClosed(): boolean {
+        return this.closed;
     }
     events(): AsyncIterable<TtsEvent> {
         return this.queue;
@@ -341,6 +348,10 @@ function setup(opts: {
     llm: FakeLlm; cascade?: CascadeConfig; ttsAudioMs?: number; holdDone?: boolean; welcome?: string; sttFails?: boolean; wallClock?: () => Date;
     /** Transcription connection attempts after the first that fail (1-based: 1 = the first reconnection). */
     sttReconnectFails?: (attempt: number) => boolean;
+    ttsConnectMs?: number; sttLanguage?: string;
+    /** Delay of every transcription connection after the first. */
+    sttConnectMs?: number;
+    instructions?: string;
 }) {
     const recorder = new MemoryRecorder();
     const stt = new FakeStt();
@@ -348,24 +359,32 @@ function setup(opts: {
     let sttAttempts = 0;
     const caller = scriptedCaller();
     const ttsConnections: FakeTts[] = [];
+    /** Language asked for each transcription connection (the first one is opened without). */
+    const sttLanguages: (string | undefined)[] = [undefined];
     const sink = new FakeSink();
     const engine = new CascadeEngine({
-        stt: () => {
+        stt: (language?: string) => {
             const attempt = sttAttempts++;
             if (attempt === 0) return opts.sttFails === true ? Promise.reject(new Error('401')) : Promise.resolve(stt);
             if (opts.sttReconnectFails?.(attempt) === true) return Promise.reject(new Error('the streaming transcription engine is unavailable'));
             const next = new FakeStt();
             sttConnections.push(next);
+            sttLanguages.push(language);
+            if (opts.sttConnectMs !== undefined) return new Promise<FakeStt>((r) => setTimeout(() => r(next), opts.sttConnectMs));
             return Promise.resolve(next);
         },
-        tts: () => {
+        sttLanguage: opts.sttLanguage,
+        tts: async (voice?: string) => {
             // Only the first connection holds `done`: replacements behave normally.
             const t = new FakeTts(opts.ttsAudioMs ?? 100, opts.holdDone === true && ttsConnections.length === 0);
+            t.voice = voice;
             ttsConnections.push(t);
-            return Promise.resolve(t);
+            if (opts.ttsConnectMs !== undefined && ttsConnections.length > 1) await new Promise((r) => setTimeout(r, opts.ttsConnectMs));
+            return t;
         },
+        defaultVoiceId: 'v',
         llm: opts.llm,
-        settings: { instructions: 'Sei un assistente.', welcomeMessage: opts.welcome, allowInterruptions: true },
+        settings: { instructions: opts.instructions ?? 'Sei un assistente.', welcomeMessage: opts.welcome, allowInterruptions: true },
         cascade: opts.cascade ?? cascadeConfig(),
         serverHost: 'api.mistral.ai',
         wallClock: opts.wallClock,
@@ -396,7 +415,7 @@ function setup(opts: {
     const call: EngineCall = { callId: 'c1', audio, meter, recorder, clock: systemClock, log: createLogger({ name: 'test', level: 'silent' }), callerGone: hangup.signal };
     const done = engine.run(call);
     return {
-        recorder, stt, sttConnections, ttsConnections, sink, done, hangup, speak: caller.speak,
+        recorder, stt, sttConnections, sttLanguages, ttsConnections, sink, done, hangup, speak: caller.speak,
         tts: () => ttsConnections.at(-1) as FakeTts,
         /** Every generation of every speech connection, in order. */
         spoken: () => ttsConnections.flatMap((c) => c.generations),
@@ -1136,6 +1155,357 @@ describe('CascadeEngine speculative synthesis (cascade.speculativeTts)', () => {
     });
 });
 
+describe('CascadeEngine languages (phase 0c)', () => {
+    const multi = (overrides: Record<string, unknown> = {}): CascadeConfig => cascadeConfig({
+        languages: { enabled: ['it', 'en'] },
+        tts: { voices: { en: 'v-en' } },
+        ...overrides,
+    });
+    const english = (stt: FakeStt): void => say(stt,
+        { kind: 'turn_start' }, { kind: 'text', text: 'Hello, could you tell me ' }, { kind: 'text', text: 'your opening hours, please?' },
+        { kind: 'eager_end' }, { kind: 'turn_end', reason: 'threshold' });
+
+    it('with one language changes nothing: no language line, no language events, configured voice', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Siamo aperti dalle 9.' }]]);
+        const t = setup({ llm });
+        english(t.stt);
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 1);
+        expect(llm.requests[0]?.[0]?.content).not.toContain('Lingua della conversazione');
+        expect(t.ttsConnections.map((c) => c.voice)).toEqual([undefined]);
+        expect(t.recorder.ofType('language_detected')).toHaveLength(0);
+        expect(t.recorder.ofType('cascade_turn')[0]?.language).toBeUndefined();
+        t.hangup.abort();
+        await t.done;
+        expect(t.recorder.ofType('call_usage')[0]?.voiceSwitches).toBeUndefined();
+    });
+
+    it('answers an English turn in English with the English voice, after an Italian welcome', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'We are open from nine.' }]]);
+        const t = setup({ llm, welcome: 'Buongiorno.', cascade: multi() });
+        await waitFor(() => t.ttsConnections[0]?.generations.length === 1);
+        expect(t.ttsConnections[0]?.generations[0]).toBe('Buongiorno.');
+        english(t.stt);
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 1);
+        const system = llm.requests[0]?.[0]?.content ?? '';
+        expect(system).toContain('Lingua della conversazione: inglese (en). Rispondi in inglese.');
+        expect(system).toContain('Gli argomenti delle funzioni scrivili sempre in italiano');
+        const en = t.ttsConnections.find((c) => c.voice === 'v-en');
+        expect(en?.generations).toEqual(['We are open from nine.']);
+        expect(t.ttsConnections[0]?.closed).toBe(true);
+        expect(t.recorder.ofType('language_switch')[0]).toMatchObject({ turn: 1, from: 'it', to: 'en', reason: 'long_turn' });
+        expect(t.recorder.ofType('language_detected')[0]).toMatchObject({ turn: 1, language: 'en', conversationLanguage: 'en' });
+        expect(t.recorder.ofType('cascade_turn')[0]).toMatchObject({ language: 'en', replyLanguage: 'en', voiceSwitched: true });
+        await waitFor(() => t.recorder.ofType('voice_switch').length === 1);
+        // Opened on the eager end, before the reply had text.
+        expect(t.recorder.ofType('voice_switch')[0]).toMatchObject({ turn: 1, fromLanguage: 'it', toLanguage: 'en', preopened: true });
+        t.hangup.abort();
+        await t.done;
+        expect(t.recorder.ofType('call_usage')[0]).toMatchObject({ voiceSwitches: 1, ttsPreopened: 1 });
+    });
+
+    it('without preopenVoice opens the new voice when the reply needs it, and measures the wait', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'We are open from nine.' }]]);
+        const t = setup({ llm, cascade: multi({ languages: { enabled: ['it', 'en'], preopenVoice: false } }), ttsConnectMs: 60 });
+        english(t.stt);
+        await waitFor(() => t.recorder.ofType('voice_switch').length === 1);
+        const sw = t.recorder.ofType('voice_switch')[0];
+        expect(sw).toMatchObject({ preopened: false });
+        expect(sw?.waitMs).toBeGreaterThanOrEqual(50);
+        expect(sw?.confirmToFirstAudioMs).toBeGreaterThanOrEqual(50);
+        t.hangup.abort();
+        await t.done;
+        expect(t.recorder.ofType('call_usage')[0]).toMatchObject({ voiceSwitches: 1, ttsPreopened: 0 });
+    });
+
+    it('keeps Italian, and the Italian voice, for English words in an Italian sentence', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Certo, gliela mandiamo.' }]]);
+        const t = setup({ llm, cascade: multi() });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: "Mi mandate una email con la password dell'home banking?" }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 1);
+        expect(llm.requests[0]?.[0]?.content).toContain('Lingua della conversazione: italiano (it).');
+        expect(t.ttsConnections).toHaveLength(1);
+        expect(t.recorder.ofType('language_switch')).toHaveLength(0);
+        expect(t.recorder.ofType('language_detected')[0]).toMatchObject({ language: 'it', conversationLanguage: 'it', candidate: null });
+        t.hangup.abort();
+        await t.done;
+    });
+
+    it('opens the English voice in advance after one short English turn, and uses it on the second', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Prego.' }], [{ kind: 'text', text: 'Sure.' }]]);
+        const t = setup({ llm, cascade: multi() });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Thank you.' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 1);
+        expect(t.recorder.ofType('language_detected')[0]).toMatchObject({ language: 'en', conversationLanguage: 'it', candidate: 'en' });
+        expect(t.ttsConnections[0]?.generations).toEqual(['Prego.']); // still Italian
+        await waitFor(() => t.ttsConnections.length === 2);
+        expect(t.ttsConnections.map((c) => c.voice)).toEqual([undefined, 'v-en']); // opened in advance
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Yes, please.' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.recorder.ofType('voice_switch').length === 1);
+        expect(t.recorder.ofType('language_switch')[0]).toMatchObject({ turn: 2, reason: 'consecutive' });
+        expect(t.recorder.ofType('voice_switch')[0]).toMatchObject({ turn: 2, preopened: true });
+        expect(t.recorder.ofType('voice_switch')[0]?.waitMs).toBeLessThan(5);
+        expect(t.ttsConnections[1]?.generations).toEqual(['Sure.']);
+        expect(t.ttsConnections).toHaveLength(2);
+        t.hangup.abort();
+        await t.done;
+    });
+
+    it('says the fixed phrases in the conversation language: configured, else built-in', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'We are open from nine.' }]]);
+        const cascade = multi({ idle: { promptAfterMs: 150, hangupAfterMs: 150 }, phrases: { en: { idlePrompt: 'Hello, still there?' } } });
+        const t = setup({ llm, cascade, ttsAudioMs: 20 });
+        english(t.stt);
+        expect(await t.done).toBe('idle_hangup');
+        const en = t.ttsConnections.find((c) => c.voice === 'v-en');
+        // The configured idle question, then the built-in English goodbye, with the English voice.
+        expect(en?.generations).toEqual(['We are open from nine.', 'Hello, still there?', "I can't hear you anymore, so I'll end the call. Goodbye."]);
+        expect(t.tts()).toBe(en);
+    });
+
+    it('falls back to the Italian phrase, marked Italian (so spoken with the Italian voice), without a translation', () => {
+        const cascade = cascadeConfig({ languages: { enabled: ['it', 'en', 'fr'] }, phrases: { fr: { goodbye: 'Au revoir.' } } });
+        expect(phraseFor(cascade, 'goodbye', 'fr')).toEqual({ text: 'Au revoir.', language: 'fr' });
+        expect(phraseFor(cascade, 'idleGoodbye', 'fr')).toEqual({ text: 'Non la sento più, chiudo la chiamata. Arrivederci.', language: 'it' });
+        expect(phraseFor(cascade, 'sttApology', 'fr')).toEqual({ text: 'Mi scusi, ho un piccolo problema tecnico. Un attimo, per favore.', language: 'it' });
+        expect(phraseFor(cascade, 'thanksReply', 'en')).toEqual({ text: "You're welcome. Is there anything else I can help you with?", language: 'en' });
+        expect(phraseFor(cascade, 'thanksReply', 'it')).toEqual({ text: 'Prego. Posso esserle utile in altro?', language: 'it' });
+    });
+
+    it('records take_message with the language and length of each argument, never the text', async () => {
+        const args = JSON.stringify({ nome: 'John Smith', telefono: '333 1234567', fascia_oraria: 'this afternoon', messaggio: 'Il cliente chiede di essere richiamato per un preventivo.' });
+        const llm = new FakeLlm([
+            [{ kind: 'tool_calls', calls: [{ id: 't1', name: 'take_message', arguments: args }] }],
+            [{ kind: 'text', text: 'I have taken your message.' }],
+        ]);
+        const t = setup({ llm, cascade: multi({ takeMessage: { enabled: true } }) });
+        english(t.stt);
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 1);
+        expect(llm.toolNames[0]).toContain('take_message');
+        expect(llm.requests[1]?.at(-1)).toMatchObject({ role: 'tool', content: '{"esito":"messaggio registrato"}' });
+        const fc = t.recorder.ofType('function_call')[0];
+        expect(fc).toMatchObject({ name: 'take_message', argsValid: true, conversationLanguage: 'en' });
+        expect(fc?.args['messaggio']).toEqual({ chars: 57, language: 'it' });
+        expect(fc?.args['telefono']?.language).toBeNull();
+        expect(JSON.stringify(fc)).not.toContain('preventivo');
+        t.hangup.abort();
+        await t.done;
+    });
+
+    it('with a fixed transcription language reopens it in the new language and moves the audio once the caller is silent', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'We are open from nine.' }], [{ kind: 'text', text: 'On Saturday too.' }]]);
+        const t = setup({ llm, cascade: multi(), sttLanguage: 'it' });
+        english(t.stt);
+        await waitFor(() => t.recorder.ofType('stt_switch').length === 1);
+        expect(t.sttLanguages.slice(1)).toEqual(['en']);
+        expect(t.recorder.ofType('stt_switch')[0]).toMatchObject({ turn: 1, from: 'it', to: 'en' });
+        const en = t.sttConnections[1] as FakeStt;
+        // The old stream is ended; caller audio now goes to the new one and its turns are answered.
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 1);
+        t.speak(200);
+        await waitFor(() => en.audioBytes > 0);
+        say(en, { kind: 'turn_start' }, { kind: 'text', text: 'And are you open on Saturday?' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 2);
+        expect(llm.requests[1]?.at(-1)).toEqual({ role: 'user', content: 'And are you open on Saturday?' });
+        // Events still coming from the replaced stream are ignored.
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Ciao.' }, { kind: 'turn_end', reason: 'threshold' });
+        await new Promise((r) => setTimeout(r, 50));
+        expect(t.recorder.ofType('cascade_turn')).toHaveLength(2);
+        t.hangup.abort();
+        expect(await t.done).toBe('caller_hangup');
+        expect(t.recorder.ofType('call_usage')[0]).toMatchObject({ sttReopened: 1 });
+    });
+
+    /* ---- prototype integration: 0b + F2 + 0c together ---- */
+
+    it('reopens a lost transcription in English during an English conversation, and apologizes in English', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'We are open from nine.' }]]);
+        // Attempt 1 = the English stream of the switch; 2 and 3 (reconnections) fail, 4 succeeds.
+        const t = setup({ llm, cascade: multi({ sttRecovery: { apologyAfterMs: 100 } }), sttLanguage: 'it', sttReconnectFails: (n) => n === 2 || n === 3 });
+        english(t.stt);
+        await waitFor(() => t.recorder.ofType('stt_switch').length === 1);
+        const en = t.sttConnections[1] as FakeStt;
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 1 && t.spoken().length === 1);
+        say(en, { kind: 'error', message: 'the streaming transcription engine is unavailable' });
+        await waitFor(() => t.recorder.ofType('stt_recovery').length === 1, 4000);
+        expect(t.recorder.ofType('stt_recovery')[0]).toMatchObject({ outcome: 'recovered', attempts: 3, apologized: true });
+        // Every stream after the first in the conversation language: the switch, then the recovery.
+        expect(t.sttLanguages).toEqual([undefined, 'en', 'en']);
+        expect(t.recorder.ofType('stt_switch')).toHaveLength(1);
+        await waitFor(() => t.spoken().length === 3);
+        expect(t.spoken().slice(1)).toEqual(["I'm sorry, I have a small technical problem. One moment, please.", "I'm back, sorry for the wait. Could you repeat that, please?"]);
+        // Said with the English voice.
+        expect(t.ttsConnections.filter((c) => c.voice === 'v-en').flatMap((c) => c.generations)).toHaveLength(3);
+        t.hangup.abort();
+        expect(await t.done).toBe('caller_hangup');
+    });
+
+    it('opens one stream only when the transcription is lost while the English one is opening', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'We are open from nine.' }]]);
+        const t = setup({ llm, cascade: multi(), sttLanguage: 'it', sttConnectMs: 150 });
+        english(t.stt);
+        await waitFor(() => t.recorder.ofType('language_switch').length === 1);
+        expect(t.sttConnections).toHaveLength(2); // the English stream, still opening
+        say(t.stt, { kind: 'error', message: 'the streaming transcription engine is unavailable' });
+        await waitFor(() => t.recorder.ofType('stt_recovery').length === 1);
+        expect(t.recorder.ofType('stt_recovery')[0]).toMatchObject({ outcome: 'recovered', attempts: 1 });
+        expect(t.sttConnections).toHaveLength(2);
+        expect(t.sttLanguages).toEqual([undefined, 'en']);
+        expect(t.recorder.ofType('stt_switch')[0]).toMatchObject({ from: 'it', to: 'en' });
+        expect(t.recorder.ofType('call_error').map((e) => e.code)).not.toContain('stt_reconnect_failed');
+        // The recovered stream is the one heard.
+        const en = t.sttConnections[1] as FakeStt;
+        t.speak(100);
+        await waitFor(() => en.audioBytes > 0);
+        t.hangup.abort();
+        expect(await t.done).toBe('caller_hangup');
+    });
+
+    it('recognizes an English farewell, and tells the model the English answer to a plain thanks', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'We are open from nine.' }], [{ kind: 'text', text: 'Goodbye, have a nice day!' }]]);
+        const t = setup({ llm, cascade: multi({ endCall: { farewellSilenceMs: 300 } }) });
+        english(t.stt);
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 1);
+        expect(llm.requests[0]?.[0]?.content).toContain("rispondi «You're welcome. Is there anything else I can help you with?»");
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Thank you, bye.' }, { kind: 'turn_end', reason: 'threshold' });
+        // The model said goodbye without the function: the farewell makes the silence end the call.
+        expect(await t.done).toBe('farewell_silence');
+        expect(t.recorder.ofType('cascade_end_call')[0]).toMatchObject({ reason: 'farewell_silence', farewell: true });
+    });
+
+    it('adds the farewells of the other enabled languages, configured or built-in', () => {
+        const words = farewellsFor(multi());
+        expect(words).toEqual(expect.arrayContaining(['arrivederci', 'bye', 'goodbye']));
+        expect(farewellsFor(cascadeConfig())).not.toContain('bye');
+        expect(farewellsFor(multi({ phrases: { en: { farewells: ['cheers'] } } }))).toContain('cheers');
+        expect(farewellsFor(multi({ phrases: { en: { farewells: ['cheers'] } } }))).not.toContain('bye');
+    });
+
+    it('keeps the digits of an English reply, and says them in words in an Italian one', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Call us at 0372 123456, we open at 9:30.' }], [{ kind: 'text', text: 'Apriamo alle 9:30.' }]]);
+        const t = setup({ llm, cascade: multi() });
+        english(t.stt);
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 1);
+        await waitFor(() => t.spoken().length === 1);
+        expect(t.spoken()[0]).toBe('Call us at 0372 123456, we open at 9:30.');
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Grazie, e domani a che ora aprite la sede?' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => t.spoken().length === 2);
+        expect(t.spoken()[1]).toBe('Apriamo alle nove e trenta.');
+        t.hangup.abort();
+        await t.done;
+    });
+
+    it('speaks every chunk of a long reply after a voice switch with the new voice, on one connection', async () => {
+        const long = 'We are open from nine to one. In the afternoon from two to six. On Saturday and Sunday we are closed.';
+        const llm = new FakeLlm([[{ kind: 'text', text: long }]]);
+        const t = setup({ llm, cascade: multi({ tts: { voices: { en: 'v-en' }, chunkChars: 20 } }) });
+        english(t.stt);
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 1);
+        const en = t.ttsConnections.filter((c) => c.voice === 'v-en');
+        expect(en).toHaveLength(1);
+        expect(en[0]?.generations).toEqual(['We are open from nine to one.', 'In the afternoon from two to six.', 'On Saturday and Sunday we are closed.']);
+        expect(t.ttsConnections[0]?.generations).toEqual([]);
+        expect(t.recorder.ofType('voice_switch')).toHaveLength(1);
+        expect(t.recorder.ofType('cascade_turn')[0]).toMatchObject({ cancelled: false, voiceSwitched: true });
+        expect(t.recorder.ofType('tts_usage')).toHaveLength(3);
+        t.hangup.abort();
+        await t.done;
+    });
+
+    describe('system prompt order', () => {
+        const instructions = "Sei l'assistente di IT Solutions. Rispondi in italiano, in modo cordiale e conciso.";
+        const full = (extra: Record<string, unknown> = {}): Record<string, unknown> => ({
+            llm: {
+                openingHours: { weekly: { mon: ['09:00-13:00'] } },
+                catalog: [{ category: 'Firewall', brands: ['Fortinet'] }],
+            },
+            takeMessage: { enabled: true },
+            ...extra,
+        });
+        const order = (system: string, marks: string[]): number[] => marks.map((m) => system.indexOf(m));
+        const marks = ['Sei l\'assistente', 'Stai parlando al telefono', 'Data e ora attuali', 'Prodotti e marchi', 'Quando il cliente vuole lasciare un messaggio', 'Chiama la funzione termina_chiamata', 'Hai già salutato'];
+
+        it('with one language: instructions, style, opening and calendar, catalog, function rules, welcome', async () => {
+            const llm = new FakeLlm([[{ kind: 'text', text: 'Siamo aperti.' }]]);
+            const t = setup({ llm, welcome: 'Buongiorno.', instructions, cascade: cascadeConfig(full()) });
+            say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Siete aperti?' }, { kind: 'turn_end', reason: 'threshold' });
+            await waitFor(() => t.recorder.ofType('cascade_turn').length === 1);
+            const system = llm.requests[0]?.[0]?.content ?? '';
+            const at = order(system, marks);
+            expect(at.every((i) => i >= 0)).toBe(true);
+            expect([...at].sort((a, b) => a - b)).toEqual(at);
+            expect(system.indexOf('Calendario') === -1 || system.indexOf('Data e ora attuali') < system.indexOf('Prodotti e marchi')).toBe(true);
+            expect(system).toContain('Rispondi in italiano, in modo cordiale');
+            expect(system).toContain('rispondi «Prego. Posso esserle utile in altro?»');
+            expect(system).not.toContain('Lingua della conversazione');
+            expect(system.trimEnd().endsWith('"Buongiorno."')).toBe(true);
+            t.hangup.abort();
+            await t.done;
+        });
+
+        it('with more languages: the same order, the multilingual instruction and language line last, no "Rispondi in italiano"', async () => {
+            const llm = new FakeLlm([[{ kind: 'text', text: 'We are open.' }]]);
+            const t = setup({ llm, welcome: 'Buongiorno.', instructions, cascade: multi(full()) });
+            english(t.stt);
+            await waitFor(() => t.recorder.ofType('cascade_turn').length === 1);
+            const system = llm.requests[0]?.[0]?.content ?? '';
+            const at = order(system, [...marks, "Il cliente può parlare in un'altra lingua"]);
+            expect(at.every((i) => i >= 0)).toBe(true);
+            expect([...at].sort((a, b) => a - b)).toEqual(at);
+            expect(system.trimEnd().endsWith('Lingua della conversazione: inglese (en). Rispondi in inglese.')).toBe(true);
+            expect(system).toContain("Sei l'assistente di IT Solutions. Rispondi in modo cordiale e conciso.");
+            expect(system).not.toMatch(/Rispondi in italiano/);
+            t.hangup.abort();
+            await t.done;
+        });
+
+        it('takes only the Italian-language rule out of the instructions', () => {
+            expect(withoutItalianRule('Sei un assistente. Rispondi in italiano. Sii breve.')).toBe('Sei un assistente. Sii breve.');
+            expect(withoutItalianRule('Rispondi sempre in italiano.\nSii breve.')).toBe('Sii breve.');
+            expect(withoutItalianRule('Rispondi in italiano, in modo cordiale e conciso.')).toBe('Rispondi in modo cordiale e conciso.');
+            expect(withoutItalianRule('Sei un assistente. Rispondi brevemente.')).toBe('Sei un assistente. Rispondi brevemente.');
+        });
+    });
+
+    it('take_message: a message needs no number, a callback needs number and time slot, never empty', () => {
+        expect(missingMessageFields(JSON.stringify({ nome: 'Mario Rossi', messaggio: 'Chiede la fattura.', ricontatto: false }))).toEqual([]);
+        expect(missingMessageFields(JSON.stringify({ nome: 'Mario Rossi', messaggio: 'Vuole un preventivo.', ricontatto: true }))).toEqual(['telefono', 'fascia_oraria']);
+        expect(missingMessageFields(JSON.stringify({ nome: 'Mario Rossi', messaggio: 'Preventivo.', ricontatto: true, telefono: ' ', fascia_oraria: 'domani mattina' }))).toEqual(['telefono']);
+        expect(missingMessageFields(JSON.stringify({ nome: '', messaggio: 'x', ricontatto: false }))).toEqual(['nome']);
+        expect(missingMessageFields('not json')).toEqual(['nome', 'messaggio']);
+    });
+
+    it('take_message: a callback without its number is not registered, the model is told what is missing', async () => {
+        const args = JSON.stringify({ nome: 'John Smith', messaggio: 'Il cliente chiede un preventivo.', ricontatto: true, fascia_oraria: 'domani pomeriggio' });
+        const llm = new FakeLlm([
+            [{ kind: 'tool_calls', calls: [{ id: 't1', name: 'take_message', arguments: args }] }],
+            [{ kind: 'text', text: 'Could you give me your phone number?' }],
+        ]);
+        const t = setup({ llm, cascade: multi({ takeMessage: { enabled: true } }) });
+        english(t.stt);
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 1);
+        const tool = llm.requests[1]?.at(-1);
+        expect(tool).toMatchObject({ role: 'tool' });
+        expect(JSON.parse(String(tool?.content))).toMatchObject({ esito: 'non registrato', mancano: ['telefono'] });
+        expect(llm.requests[0]?.[0]?.content).toContain('non chiamarla mai con il numero o la fascia vuoti');
+        t.hangup.abort();
+        await t.done;
+    });
+
+    it('with auto transcription does not reopen it', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'We are open from nine.' }]]);
+        const t = setup({ llm, cascade: multi() });
+        english(t.stt);
+        await waitFor(() => t.recorder.ofType('cascade_turn').length === 1);
+        expect(t.sttConnections).toHaveLength(1);
+        t.hangup.abort();
+        await t.done;
+    });
+
+    it('rejects a default language that is not enabled', () => {
+        expect(() => cascadeConfig({ languages: { enabled: ['en'], default: 'it' } })).toThrow(/languages.default/);
+    });
+});
+
 describe('config', () => {
     it('defaults to the managed engine and fills the cascade defaults', () => {
         const config = parseConfig({
@@ -1164,6 +1534,10 @@ describe('config', () => {
         expect(sttSessionOptions(cascadeConfig().stt, 'it')).not.toHaveProperty('contextBias');
         const stt = cascadeConfig({ stt: { contextBias: ['tecnico', 'Microsoft 365'], turnDetection: { endThreshold: 0.4 } } }).stt;
         expect(sttSessionOptions(stt, 'it')).toMatchObject({ language: 'it', contextBias: ['tecnico', 'Microsoft 365'], turnDetection: { endThreshold: 0.4 } });
+        // Every connection gets it: a stream reopened in English (language switch or recovery), and auto.
+        expect(sttSessionOptions(stt, 'en')).toMatchObject({ language: 'en', contextBias: ['tecnico', 'Microsoft 365'] });
+        expect(sttSessionOptions(stt, undefined)).not.toHaveProperty('language');
+        expect(sttSessionOptions(stt, undefined)).toMatchObject({ contextBias: ['tecnico', 'Microsoft 365'] });
         expect(() => cascadeConfig({ stt: { contextBias: [''] } })).toThrow();
     });
 

@@ -25,22 +25,26 @@ export function cascadeModels(config: PocConfig): CascadeModels {
     };
 }
 
-/** Session options of the realtime transcription, all sent before the first audio. Exported for tests. */
-export function sttSessionOptions(cfg: CascadeConfig['stt'], language: string) {
+/**
+ * Session options of the realtime transcription, all sent before the first audio (contextBias
+ * included, on every connection: first, reconnection after a failure, reopening in a new language).
+ * `language` undefined: omitted, the model detects the language of the audio. Exported for tests.
+ */
+export function sttSessionOptions(cfg: CascadeConfig['stt'], language: string | undefined) {
     const turnDetection = Object.fromEntries(Object.entries(cfg.turnDetection).filter(([, v]) => v !== undefined));
     return {
         audioFormat: { encoding: 'pcm_s16le' as const, sampleRate: cfg.sampleRate },
-        language,
+        ...(language === undefined ? {} : { language }),
         targetStreamingDelayMs: cfg.targetStreamingDelayMs,
         turnDetection,
         ...(cfg.contextBias.length > 0 ? { contextBias: cfg.contextBias } : {}),
     };
 }
 
-export function createSttConnector(apiKey: string, server: Server, model: string, cfg: CascadeConfig['stt'], language: string): SttConnector {
+/** `language` undefined: omitted, the model detects the language. `override`: language of this connection. */
+export function createSttConnector(apiKey: string, server: Server, model: string, cfg: CascadeConfig['stt'], language: string | undefined): SttConnector {
     const client = new RealtimeTranscription({ apiKey, server });
-    const options = sttSessionOptions(cfg, language);
-    return async () => new MistralSttStream(await client.connect(model, options));
+    return async (override?: string) => new MistralSttStream(await client.connect(model, sttSessionOptions(cfg, override ?? language)));
 }
 
 class MistralSttStream implements SttStream {
@@ -95,9 +99,9 @@ export function mapSttEvent(event: RealtimeEvent): SttEvent | null {
 
 export function createTtsConnector(apiKey: string, server: Server, model: string, voiceId: string, cfg: CascadeConfig['tts']): TtsConnector {
     const client = new RealtimeSpeech({ apiKey, server });
-    return async () => {
+    return async (voice?: string) => {
         const connection = await client.connect(model, {
-            voiceId,
+            voiceId: voice ?? voiceId,
             responseFormat: 'pcm',
             streamingMode: cfg.streamingMode,
         });
@@ -125,6 +129,10 @@ class MistralTtsStream implements TtsStream {
 
     close(): Promise<void> {
         return this.connection.close();
+    }
+
+    isClosed(): boolean {
+        return this.connection.isClosed;
     }
 
     async *events(): AsyncIterable<TtsEvent> {

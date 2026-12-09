@@ -9,6 +9,7 @@ const row: TurnRow = {
     llmToAudioMs: 600, ttsMs: 600, audioToFrameMs: 10, endToAudioMs: 850, startedOn: 'eager_end', userChars: 30, agentChars: 60,
     firstSentenceChars: 40, discarded: 1, discardedResume: 1, discardedText: 0, sttResumes: 1, speculativeTts: false,
     audioReadyBeforeConfirm: false, specTtsSavedMs: 0, specTtsDiscarded: 0, ttsReopened: 0, toolCalls: 0, cancelled: false,
+    language: null, replyLanguage: null, languageSwitch: null, voiceSwitch: null,
 };
 const base = { eagerShiftMs: 0, endShiftMs: 0, llmShiftMs: 0, speculativeTts: false, settleMs: 50 };
 

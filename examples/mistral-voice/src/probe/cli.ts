@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { intOption, oneOf } from '../cli-args.ts';
-import { loadConfig, requireSecret } from '../config.ts';
+import { loadConfig, requireSecret, sttLanguage } from '../config.ts';
 import type { PocConfig } from '../config.ts';
 import { PocError, errorMessage } from '../errors.ts';
 import { createLogger } from '../log.ts';
@@ -124,7 +124,7 @@ function cascadeRound(config: PocConfig, apiKey: string, promptArg: string | und
             steps: {
                 stt: () => checkStt({
                     apiKey, server, model: models.stt, sampleRate: config.cascade.stt.sampleRate === 8000 ? 8000 : 16000,
-                    language: config.mistral.stt.language, stt: config.cascade.stt, prompt,
+                    language: sttLanguage(config.mistral.stt.language), stt: config.cascade.stt, prompt,
                     thresholdDbfs: config.vad.thresholdDbfs, trailingSilenceMs: 5_000, clock: systemClock,
                 }),
                 llm: () => checkLlm({

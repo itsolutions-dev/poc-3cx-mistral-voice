@@ -1,7 +1,8 @@
-import { END_CALL_PROMPT, PHONE_STYLE } from '../config.ts';
+import { END_CALL_PROMPT, PHONE_STYLE, THANKS_REPLY, endCallPrompt } from '../config.ts';
 import { openingState } from '../engine/cascade/opening-hours.ts';
 import type { OpeningHours } from '../engine/cascade/opening-hours.ts';
 import type { ChatMessage, ToolSpec } from '../engine/cascade/ports.ts';
+import { systemPrompt as agentSystemPrompt } from '../engine/cascade/prompt.ts';
 
 /**
  * Experiment E2: synthetic phone scenarios of the DBE pilot, with a test branch. The
@@ -108,16 +109,25 @@ export function formatNow(date: Date): string {
 }
 
 /**
- * Same layout as cascade-engine buildMessages: instructions, phone style + limits (+ end-call
- * rule), date (+ opening state), welcome. full and short are the agent of phase 0b; f2 has the
- * end-call rule and the opening state of the F2 engine.
+ * full and short: the layout of the phase-0b agent (instructions, phone style + limits, date,
+ * welcome). f2: built by the agent's own systemPrompt (src/engine/cascade/prompt.ts), in its order:
+ * instructions, phone style + limits, date + opening state, closing rule, welcome.
  */
 export function systemPrompt(variant: PromptVariant, now: Date): string {
     const date = `\n\nData e ora attuali: ${formatNow(now)} (fuso orario Europe/Rome).`;
     const welcome = `\n\nHai già salutato il cliente dicendo: "${WELCOME}"`;
     if (variant === 'f2') {
-        const endCall = END_CALL_PROMPT.replaceAll('{name}', END_CALL);
-        return `${F2_INSTRUCTIONS}\n\n${PHONE_STYLE} ${FULL_LIMITS} ${endCall}${date} ${openingState(BRANCH_HOURS, now, 'Europe/Rome')}${welcome}`;
+        return agentSystemPrompt({
+            instructions: F2_INSTRUCTIONS,
+            phoneStyle: PHONE_STYLE,
+            limits: FULL_LIMITS,
+            now: `${formatNow(now)} (fuso orario Europe/Rome)`,
+            opening: { summary: openingState(BRANCH_HOURS, now, 'Europe/Rome'), calendar: '' },
+            catalog: undefined,
+            rules: [endCallPrompt(END_CALL_PROMPT, END_CALL, THANKS_REPLY)],
+            welcome: WELCOME,
+            language: null,
+        });
     }
     return variant === 'full'
         ? `${FULL_INSTRUCTIONS}\n\n${PHONE_STYLE} ${FULL_LIMITS}${date}${welcome}`

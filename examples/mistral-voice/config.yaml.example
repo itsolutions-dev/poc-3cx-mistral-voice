@@ -2,6 +2,7 @@
 #   MISTRAL_API_KEY       Mistral API key with access to voice sessions
 #   TCX_AGENT_APP_SECRET  client secret of the agent service principal
 #   TCX_BOT_APP_SECRET    client secret of the bot service principal (load tests only)
+#   TCX_XAPI_APP_SECRET   client secret of a dedicated XAPI client (yarn xapi-check --client-id only)
 
 # Port 443 or the PBX web port (e.g. 5001): the SDK uses HTTPS + WebSocket on it.
 pbxBase: https://your-pbx.3cx.eu
@@ -17,6 +18,8 @@ mistral:
   server: eu                 # eu = api.eu.mistral.ai, global = api.mistral.ai, us = api.us.mistral.ai
                              # (2026-12-02: eu returned 404 on /v1/audio/sessions, global works;
                              #  2026-12-03: the cascade endpoints work on eu, see yarn preflight)
+  # With cascade.languages (more than one language) "Rispondi in italiano" is taken out of the prompt
+  # automatically (src/engine/cascade/prompt.ts): the language line at the end decides.
   instructions: |
     Sei l'assistente telefonico di IT Solutions. Rispondi in italiano, in modo cordiale e conciso.
     Se il chiamante chiede una descrizione dettagliata dei servizi, rispondi con almeno quattro o cinque frasi.
@@ -29,11 +32,13 @@ mistral:
     model: voxtral-mini-tts-3
   stt:
     model: voxtral-mini-transcribe-realtime-3
-    language: it
+    language: it             # auto = omitted, the model detects the language (cascade engine only)
   allowInterruptions: true
 
 # Used only with engine: cascade. Instructions, welcome message, voice, language and
 # allowInterruptions come from the mistral section above, so both engines say the same things.
+# Values written here are the defaults (F2 configuration A, decided 2026-12-09); commented lines are
+# optional. Phases: 0b = cascade engine, F2 = fixes after the phone tests of 2026-12-09, 0c = languages.
 cascade:
   stt:
     model: voxtral-mini-transcribe-realtime-3
@@ -43,6 +48,7 @@ cascade:
                                # endThreshold 0.33, minSilenceMs 500, endTimeoutMs 3000
     # contextBias: [tecnico, centralino, firewall, Microsoft 365]   # terms the transcription should prefer; keep it short
   startOn: eager_end           # start the LLM on the eager end; speech still waits for the end
+  # speculativeTts: false      # 0b: also synthesize the speculative answer before turn.end (audio held)
   bargeIn:                     # caller voice over the agent: pause at once, decide with the transcript
     minWords: 2                # words that cancel an answer the caller was hearing ("sì" alone does not)
     resumeAfterMs: 1500        # only the local VAD heard something (no transcription turn): resume after this
@@ -52,9 +58,14 @@ cascade:
     # model: mistral-small-2603   # defaults to mistral.llmModel, then mistral-small-2603
     temperature: 0.3
     maxTokens: 300
+    # phoneStyle: "..."        # F2: appended to the instructions: short spoken sentences, 1-2 (max 3), "facciamo" (PHONE_STYLE in src/config.ts)
     # limits: "..."            # appended to the system prompt: no transfer, no other voice or name (see src/config.ts)
+    # maxHistoryMessages: 24
     # timeZone: Europe/Rome    # current date and time written in the system prompt at each request
-    # openingHours:            # optional: the prompt also says whether the branch is open now and when it reopens
+    # System prompt order: instructions; phoneStyle + limits; date, opening state and calendar; catalog;
+    # function and closing rules (takeMessage, endCall); welcome already spoken; with more than one
+    # language, last, languages.instruction and "Lingua della conversazione: ...".
+    # openingHours:            # F2, optional: weekly hours, state now, 21-day calendar one line per day
     #   weekly:                # mon..sun, "HH:MM-HH:MM" ranges; a missing day is closed
     #     mon: ["09:00-13:00", "14:30-18:00"]
     #     sat: ["09:00-12:30"]
@@ -63,7 +74,7 @@ cascade:
     #   closures:              # business closures: "MM-DD" every year or "YYYY-MM-DD", optional range and reason
     #     - { from: "08-10", to: "08-21", reason: "per ferie" }
     #   subject: la sede       # feminine singular noun used in the sentences (default: la filiale)
-    # catalog:                 # optional: brands by category; the model names only these
+    # catalog:                 # F2, optional: brands by category; the model names only these
     #   - { category: "Firewall", brands: [Fortinet] }
     #   - { category: "Centralini telefonici", brands: [3CX] }
   endCall:                     # function the model calls to hang up after the goodbye
@@ -71,12 +82,17 @@ cascade:
     # name: termina_chiamata
     # prompt: "..."            # added to the system prompt: spoken goodbye + the function ({name}); see src/config.ts
     # goodbye: Arrivederci.    # spoken if the model hangs up without a word
+    # thanksReply: "Prego. Posso esserle utile in altro?"   # F2: the answer to a plain "grazie", {thanks} in the prompt
     afterSpeechMs: 800         # drop the call this long after the goodbye has been played; a caller who talks meanwhile keeps it open
-    # unconfirmedWaitMs: 2500  # wait instead when the caller's last turn had no farewell (a plain "grazie")
-    # farewells: [arrivederci, buona giornata, "è tutto"]   # phrases that make a turn a farewell; see src/config.ts
-  sttRecovery:                 # transcription connection lost during a call: reconnect
+    unconfirmedWaitMs: 2500    # F2: wait instead when the caller's last turn had no farewell (a plain "grazie")
+    maxTalkWaitMs: 4000        # F2: a caller talking when the wait ends is waited for up to this long
+    farewellSilenceMs: 4000    # F2: the caller said goodbye, the model did not hang up: hang up after this silence; 0 = never
+    # farewells: [arrivederci, buona giornata, "è tutto"]   # Italian farewells (FAREWELLS in src/config.ts); other languages: phrases.<lang>.farewells
+  sttRecovery:                 # F2: transcription connection lost during a call: reconnect, in the conversation language
     giveUpMs: 15000            # then apologize, say goodbye and hang up; 0 = end the call at once
     apologyAfterMs: 1500       # still down after this: "Mi scusi, ho un piccolo problema tecnico..."
+    connectTimeoutMs: 4000     # longest wait for one connection attempt (also for a stream reopened in a new language)
+    # apology / resumed / repeat / goodbye: Italian texts (STT_RECOVERY in src/config.ts); other languages: phrases.<lang>.stt*
   idle:                        # caller silent (gone, or forgot the call)
     promptAfterMs: 10000       # ask "È ancora in linea?" after this silence; 0 = never hang up for silence
     hangupAfterMs: 10000       # then say goodbye and hang up after this further silence
@@ -84,8 +100,36 @@ cascade:
     # model: voxtral-mini-tts-3   # defaults to mistral.tts.model
     sampleRate: 24000          # raw float32 PCM rate of the realtime speech endpoint (verified 2026-12-03)
     streamingMode: responsive
-    spokenNumbers: true        # numbers in words before the synthesis ("365" -> "trecentosessantacinque")
-    chunkChars: 220            # a long reply is spoken as several generations, cut at a sentence end after this many characters; 0 = one
+    spokenNumbers: true        # F2: numbers in words before the synthesis ("365" -> "trecentosessantacinque"); Italian replies only,
+                               # a reply in another language keeps its digits
+    chunkChars: 220            # F2: a long reply is spoken as several generations, cut at a sentence end after this many characters; 0 = one
+    # voices: { en: <voice id> }   # 0c: voice per language; missing language = mistral.tts.voiceId. All generations of
+                                   # one reply use the same voice; the voice changes between two replies
+  languages:                   # 0c: one language = off (nothing changes). See README "Phase 0c".
+    enabled: [it]              # e.g. [it, en]; it and en have function-word lists (src/engine/cascade/language.ts)
+    default: it                # welcome message and starting language
+    # switch: { minWords: 4, minMargin: 2, consecutiveTurns: 2, minWordsConsecutive: 2 }   # hysteresis
+    # preopenVoice: true       # open the new voice before the reply needs it
+    # reopenStt: true          # with a fixed mistral.stt.language: transcription reopened in the conversation language
+                               # (same path as sttRecovery, contextBias included)
+    # instruction: "..."       # before the language line; function arguments in Italian, time slot included
+  # phrases:                   # 0c + F2: fixed phrases per language. Missing: built-in (English, src/engine/cascade/phrases.ts),
+  #                            # then the Italian one, said with the Italian voice
+  #   en:
+  #     idlePrompt: "Are you still there?"
+  #     idleGoodbye: "I can't hear you anymore, so I'll end the call. Goodbye."
+  #     goodbye: "Goodbye."
+  #     thanksReply: "You're welcome. Is there anything else I can help you with?"
+  #     sttApology: "I'm sorry, I have a small technical problem. One moment, please."
+  #     sttResumed: "I'm back, sorry for the wait. Could you repeat that, please?"
+  #     sttRepeat: "I'm sorry, I didn't catch that. Could you repeat it, please?"
+  #     sttGoodbye: "I'm sorry, I have a technical problem right now and I can't hear you. Please call back in a few minutes. Goodbye."
+  #     filler: "One moment, let me check."   # only if fakeTool.fillerText is set; no built-in
+  #     farewells: [bye, goodbye, have a nice day, "that's all"]   # added to endCall.farewells while the language is enabled
+  takeMessage:                 # 0c test function take_message: nome, messaggio, ricontatto, telefono, fascia_oraria
+    enabled: false             # nothing is sent: function_call records only length and language of each argument
+    # prompt: "..."            # rules added to the prompt: number optional for a message; number and time slot required
+                               # for a callback, never empty (a callback without them is answered "non registrato")
   fakeTool:                    # a function with a fixed delay, to measure a turn with a tool call
     enabled: false
     delayMs: 300

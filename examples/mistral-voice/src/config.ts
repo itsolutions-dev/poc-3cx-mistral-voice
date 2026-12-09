@@ -50,7 +50,26 @@ export const PHONE_STYLE = 'Stai parlando al telefono: rispondi in frasi brevi e
  * (with "chiedi se può esserti utile in altro" Small said "Può esserti utile in altro?").
  */
 export const END_CALL_PROMPT = 'Chiama la funzione {name} solo quando il cliente si congeda (per esempio «arrivederci», «buona giornata», «a posto così», «è tutto»): rispondi con un breve saluto e chiama la funzione nella stessa risposta. '
-    + 'Se il cliente dice solo «grazie», «ok» o «perfetto», senza congedarsi, la telefonata non è finita: non chiamare {name}, rispondi «Prego. Posso esserle utile in altro?».';
+    + 'Se il cliente dice solo «grazie», «ok» o «perfetto», senza congedarsi, la telefonata non è finita: non chiamare {name}, rispondi «{thanks}».';
+
+/** cascade.endCall.thanksReply default: the answer to a plain "grazie" ({thanks} in the end-call prompt). */
+export const THANKS_REPLY = 'Prego. Posso esserle utile in altro?';
+
+/** cascade.endCall.prompt with its placeholders: `{name}` the function, `{thanks}` the answer to a plain thanks. */
+export function endCallPrompt(prompt: string, name: string, thanks: string): string {
+    return prompt.replaceAll('{name}', name).replaceAll('{thanks}', thanks);
+}
+
+/**
+ * cascade.takeMessage.prompt default ({name}: the function). F2 rules (llm-bench variant f2, user's
+ * decision of 5 December): a message needs no phone number; a callback needs name, number and time
+ * slot, and the function is never called with them empty.
+ */
+export const TAKE_MESSAGE_PROMPT = 'Quando il cliente vuole lasciare un messaggio o essere richiamato, chiama la funzione {name}. '
+    + 'Servono il nome del cliente e il messaggio: chiedi quello che manca prima di chiamarla. '
+    + 'Per un messaggio il numero di telefono è facoltativo: mettilo se il cliente lo dà, ma non chiederlo. '
+    + 'Se il cliente vuole essere richiamato servono anche il numero di telefono e la fascia oraria, tutti e due obbligatori: '
+    + 'chiedi quello che manca prima di chiamarla, e non chiamarla mai con il numero o la fascia vuoti o inventati.';
 
 /**
  * cascade.endCall.farewells default: words of a caller who is leaving. Without one in the caller's
@@ -69,6 +88,22 @@ export const STT_RECOVERY = {
     repeat: 'Mi scusi, non ho sentito bene. Può ripetere, per favore?',
     goodbye: 'Mi scusi, in questo momento ho un problema tecnico e non riesco a sentirla. La preghiamo di richiamare tra qualche minuto. Arrivederci.',
 } as const;
+
+/** One language of cascade.phrases. */
+const phraseSetSchema = z.object({
+    idlePrompt: z.string().min(1).optional(),
+    idleGoodbye: z.string().min(1).optional(),
+    goodbye: z.string().min(1).optional(),
+    filler: z.string().min(1).optional(),
+    thanksReply: z.string().min(1).optional(),
+    sttApology: z.string().min(1).optional(),
+    sttResumed: z.string().min(1).optional(),
+    sttRepeat: z.string().min(1).optional(),
+    sttGoodbye: z.string().min(1).optional(),
+    farewells: z.array(z.string().min(1)).optional(),
+});
+
+export type PhraseSet = z.infer<typeof phraseSetSchema>;
 
 const openingHoursSchema = z.object({
     weekly: z.object(Object.fromEntries(WEEKDAYS.map((d) => [d, z.array(z.string()).optional()])) as Record<Weekday, z.ZodOptional<z.ZodArray<z.ZodString>>>),
@@ -185,6 +220,12 @@ const cascadeSchema = z.object({
          * than 35 s the voice faded by 8-10 dB from start to end. 0 = one generation per reply.
          */
         chunkChars: z.number().int().min(0).default(220),
+        /**
+         * Voice per conversation language (cascade.languages), e.g. { en: <voice id> }. A language
+         * without an entry uses mistral.tts.voiceId. The voice changes between two replies, never
+         * in the middle of one: the speech connection is reopened with the new voice.
+         */
+        voices: z.record(z.string(), z.string().min(1)).default({}),
     }).prefault({}),
     /**
      * Barge-in while the agent speaks: the speech is paused at once and cancelled only when
@@ -225,6 +266,8 @@ const cascadeSchema = z.object({
         prompt: z.string().min(1).default(END_CALL_PROMPT),
         /** Spoken when the model hangs up without saying anything. */
         goodbye: z.string().min(1).default('Arrivederci.'),
+        /** The answer to a plain "grazie" written in the prompt ({thanks}); translated in phrases.<lang>.thanksReply. */
+        thanksReply: z.string().min(1).default(THANKS_REPLY),
         /**
          * After the last word, so the end of the goodbye is played by 3CX before the drop. If the
          * caller starts talking meanwhile, the call stays open and their turn is answered.
@@ -265,6 +308,66 @@ const cascadeSchema = z.object({
         repeat: z.string().min(1).default(STT_RECOVERY.repeat),
         goodbye: z.string().min(1).default(STT_RECOVERY.goodbye),
     }).prefault({}),
+    /**
+     * A function that takes a message for the branch (phase 0c: to check that its arguments are
+     * written in Italian whatever the caller's language). It does nothing but record a
+     * `function_call` event with the length and the estimated language of each argument.
+     */
+    takeMessage: z.object({
+        enabled: z.boolean().default(false),
+        name: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).default('take_message'),
+        description: z.string().min(1).default('Registra un messaggio per la filiale, con o senza richiesta di essere richiamato. Per un richiamo servono anche numero di telefono e fascia oraria.'),
+        /** Added to the system prompt with the closing rules; `{name}` is the function name. */
+        prompt: z.string().min(1).default(TAKE_MESSAGE_PROMPT),
+        /** Answer when the arguments are complete (nothing is sent anywhere). */
+        result: z.string().min(1).default('{"esito":"messaggio registrato"}'),
+    }).prefault({}),
+    /**
+     * Languages of the conversation (phase 0c). With one language (the default) nothing changes.
+     * With more, each caller turn is checked locally (function words, no network) and the
+     * conversation switches language with hysteresis (`switch`); the language picks the voice
+     * (tts.voices), the fixed phrases (phrases) and is written in the system prompt. The welcome
+     * message is always in the default language.
+     */
+    languages: z.object({
+        enabled: z.array(z.string().regex(/^[a-z]{2}$/)).min(1).default(['it']),
+        default: z.string().regex(/^[a-z]{2}$/).default('it'),
+        switch: z.object({
+            /** One turn with at least this many words in another language switches at once... */
+            minWords: z.number().int().min(1).default(4),
+            /** ...if its function words outnumber the runner-up's by at least this much. */
+            minMargin: z.number().int().min(1).default(2),
+            /** Or this many turns in a row in that language... */
+            consecutiveTurns: z.number().int().min(1).default(2),
+            /** ...each with at least this many words ("yes" alone never counts). */
+            minWordsConsecutive: z.number().int().min(1).default(2),
+        }).prefault({}),
+        /** Open the speech connection of the new voice as soon as a switch is near, so the reply does not wait for it. */
+        preopenVoice: z.boolean().default(true),
+        /**
+         * With a fixed mistral.stt.language (not auto): on a language switch, open a transcription
+         * stream in the new language next to the current one and move the caller audio to it when it
+         * is ready and the caller is not speaking. Preflight 2026-12-05: auto adds turn.resume on
+         * Italian prompts, a fixed language does not.
+         */
+        reopenStt: z.boolean().default(true),
+        /** Added to the system prompt when more than one language is enabled, before the current language. */
+        instruction: z.string().default(
+            "Il cliente può parlare in un'altra lingua. Rispondi sempre nella lingua della conversazione indicata alla fine di queste istruzioni, "
+                + 'anche se sopra è scritto di rispondere in italiano; se non è indicata, rispondi in italiano. '
+                + 'Lo stile telefonico, i limiti e la data valgono in ogni lingua. '
+                + 'Gli argomenti delle funzioni scrivili sempre in italiano, qualunque sia la lingua della conversazione, perché li legge la filiale: '
+                + 'traduci in italiano quello che dice il cliente, anche la fascia oraria del ricontatto. Il numero di telefono riportalo con le cifre dette dal cliente.',
+        ),
+    }).prefault({}).refine((l) => l.enabled.includes(l.default), 'languages.default must be one of languages.enabled'),
+    /**
+     * Fixed phrases per language, e.g. { en: { idlePrompt: "Are you still there?" } }. A missing
+     * phrase takes the built-in translation (English: src/engine/cascade/phrases.ts), then the
+     * Italian one: idle.prompt, idle.goodbye, endCall.goodbye, endCall.thanksReply, the
+     * sttRecovery texts, fakeTool.fillerText. `farewells` are added to endCall.farewells while the
+     * language is enabled.
+     */
+    phrases: z.record(z.string(), phraseSetSchema).default({}),
     /** Caller silent for long (gone, or forgot the call): ask, then say goodbye and hang up. */
     idle: z.object({
         /** Silence before asking whether the caller is still there; 0 = never hang up for silence. */
@@ -292,6 +395,7 @@ export const configSchema = z.object({
             model: z.string().optional(),
         }),
         stt: z.object({
+            /** ISO 639-1 code; `auto` = omitted, the model detects the language (cascade engine and preflight only). */
             language: z.string().default('it'),
             model: z.string().optional(),
         }).prefault({}),
@@ -368,6 +472,11 @@ export type PocConfig = z.infer<typeof configSchema>;
 export type BotConfig = NonNullable<PocConfig['bot']>;
 export type CascadeConfig = PocConfig['cascade'];
 export type PricingConfig = NonNullable<PocConfig['pricing']>;
+
+/** Transcription language to send: undefined for `auto` (the model detects it). */
+export function sttLanguage(language: string): string | undefined {
+    return language === 'auto' ? undefined : language;
+}
 
 export function parseConfig(raw: unknown): PocConfig {
     const parsed = configSchema.safeParse(raw);

@@ -85,8 +85,11 @@ Caller ── 3CX ── bridge ─┬─ realtime transcription (WebSocket, 16 
   no words, and after 3 s in any case.
   `bridge.localBargeInDbfs` (e.g. -35) sets the level a voice must reach for the local barge-in, so a
   distant voice does not pause the agent; `call_ended.inLevelHistDbfs` shows the caller levels to set it.
-- The system prompt is `mistral.instructions` + `cascade.llm.phoneStyle` + `cascade.llm.limits` + the
-  current date and time (`cascade.llm.timeZone`, Europe/Rome), rewritten at each request. `limits` says
+- The system prompt (`src/engine/cascade/prompt.ts`), rewritten at each request, in this order:
+  `mistral.instructions`; `cascade.llm.phoneStyle` + `cascade.llm.limits`; the current date and time
+  (`cascade.llm.timeZone`, Europe/Rome) with the opening state and calendar (F2); the catalog (F2); the
+  function and closing rules (`takeMessage.prompt`, `endCall.prompt`); the welcome already spoken; with
+  more than one language, last, the multilingual instruction and the language line (0c). `limits` says
   the agent cannot transfer the call or change voice or name: without it the model promised a female
   assistant and answered with the same voice (call of 2026-12-03); without the date it said it was 2023.
   `phoneStyle` also forbids offering more help after a reply (on the calls of 2026-12-04 the cascade
@@ -105,6 +108,87 @@ Caller ── 3CX ── bridge ─┬─ realtime transcription (WebSocket, 16 
 - No WebRTC and no LiveKit native threads. The 10-session limit is on voice sessions, which this
   engine does not open; per-model rate limits still apply and are measured in the runs.
 
+### F2: defaults and fixes after the phone tests (2026-12-09)
+
+Configuration A of the F2 test is the code default: turn detection with the provider thresholds,
+`stt.targetStreamingDelayMs` 160, `endSettleMs` 50, chat model `mistral-small-2603` (configuration B,
+80 ms with "ready" thresholds and `ministral-14b-2512`, was slower on the phone and closed calls on a plain
+"grazie"). Report: `docs/f2-report.md`, diary: `docs/f2-prova.md`.
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `cascade.sttRecovery` | `giveUpMs` 15000, `apologyAfterMs` 1500, `connectTimeoutMs` 4000 | A lost transcription is reconnected (0, 0.5, 1, 2 s…), in the conversation language; after 1.5 s the agent apologizes, when it is back it asks to repeat; after 15 s it says goodbye and hangs up. `stt_recovery` event. |
+| `cascade.endCall` | `prompt` (END_CALL_PROMPT), `thanksReply` «Prego. Posso esserle utile in altro?», `unconfirmedWaitMs` 2500, `maxTalkWaitMs` 4000, `farewellSilenceMs` 4000, `farewells` (Italian list) | The end-call function only on a farewell; a plain thanks gets `thanksReply`. A hang-up without a farewell waits 2.5 s and the call stays open if the caller talks; a farewell without the function hangs up after 4 s of silence. `cascade_end_call` event. |
+| `cascade.tts.spokenNumbers` | `true` | Numbers in words before the synthesis (phone numbers digit by digit), Italian replies only. |
+| `cascade.llm.phoneStyle` | PHONE_STYLE | 1–2 sentences (max 3), a summary and a question for long lists, the company in the first person plural. |
+| `cascade.tts.chunkChars` | 220 | A long reply is synthesized as several generations cut at a sentence end (volume fade on replies over 35 s). |
+| `cascade.stt.contextBias` | `[]` | Words the transcription should prefer, sent with every connection. |
+| `cascade.llm.openingHours` | none | Weekly hours, Italian holidays (`holidays: it`), business closures; state now and a 21-day calendar in the prompt. |
+| `cascade.llm.catalog` | none | Brands by category; the model names only these, each in its category. |
+
+### Phase 0c: more than one language (cascade only, off by default)
+
+With `cascade.languages.enabled: [it, en]` the agent answers a caller who speaks another language in
+that language, with that language's voice. With one language (the default) nothing changes.
+
+- **Language of the conversation.** Voxtral realtime sends no `transcription.language` event (8 sessions,
+  2026-12-05) and `transcription.done.language` is null, so each confirmed caller turn is estimated
+  locally from its function words (`src/engine/cascade/language.ts`; it and en have word lists).
+  English terms in an Italian sentence ("email", "password", "home banking", "IBAN", a name) are not
+  function words and do not count. The language switches with hysteresis (`languages.switch`): one turn
+  of at least `minWords` (4) words with a clear margin, or `consecutiveTurns` (2) turns in a row of at
+  least `minWordsConsecutive` (2) words. "Yes" or "ok" alone never switch; turns without function words
+  are neutral. The welcome message is always in `languages.default`.
+- **One decision drives text and voice.** The conversation language is written at the end of the system
+  prompt ("Lingua della conversazione: inglese (en). Rispondi in inglese.") after `languages.instruction`,
+  which also says that function arguments stay in Italian (the branch reads them), the callback time slot
+  included (decision of 2026-12-09), and that the phone number keeps the caller's digits. A sentence of
+  `mistral.instructions` that says to answer in Italian is taken out of the prompt ("Rispondi in italiano,
+  in modo cordiale" → "Rispondi in modo cordiale"), so the two never disagree. The same language picks the voice
+  (`cascade.tts.voices`, else `mistral.tts.voiceId`), so voice and text agree by construction;
+  `cascade_turn.replyLanguage` checks it afterwards on the reply text.
+- **Voice change.** The voice changes between two replies, never inside one: when a reply in another
+  language has its first text, the speech connection is replaced. With `languages.preopenVoice` (default)
+  the new voice is opened in advance when a switch is decided on the eager end, or when one more turn
+  would switch; the connection is dropped if the switch fades. `voice_switch` reports whether it was
+  opened in advance, the connection time and how long the reply waited.
+- **Fixed phrases** per language in `cascade.phrases`: `idlePrompt`, `idleGoodbye`, `goodbye`,
+  `thanksReply`, `sttApology`, `sttResumed`, `sttRepeat`, `sttGoodbye`, `filler`, and `farewells`. A
+  missing phrase takes the built-in translation (English: `src/engine/cascade/phrases.ts`), then the
+  Italian phrase, said with the Italian voice; inside a reply the voice cannot change, so an untranslated
+  filler is left out. `farewells` of every enabled language are recognized in any conversation language
+  (an English caller may say "arrivederci"), English built-in: "bye", "goodbye", "have a nice day", "that's all"…
+- **Numbers.** `tts.spokenNumbers` writes numbers in Italian words; a reply in another language keeps its
+  digits: Italian words would be read by the English voice. How the English voice reads digits is checked
+  in the integration preflight (`docs/prototype-integration.md`).
+- `cascade.takeMessage` (off): a `take_message` function (nome, messaggio, ricontatto, telefono,
+  fascia_oraria; required nome, messaggio, ricontatto) that answers `{"esito":"messaggio registrato"}`
+  and sends nothing. F2 rules, in its prompt and schema: a message needs no phone number (not asked); a
+  callback needs number and time slot, and one without them is answered "non registrato" with the missing
+  fields, so the model asks for them.
+- **Transcription language.** `mistral.stt.language: auto` omits the language (the model detects it);
+  only for the cascade engine. On the preflight of 2026-12-05 auto gave the same words but 5 times more
+  `turn.resume` on Italian prompts, and a fixed `it` still transcribed English correctly. With a fixed
+  language, `languages.reopenStt` (default) opens a transcription stream in the new language when the
+  conversation switches, next to the current one, and moves the caller audio to it once it is ready and
+  the caller is between turns (`stt_switch`: connection time, wait). The caller is never left without
+  transcription while it opens (WebSocket p95 2.4–2.7 s on the 24 h probe). A transcription lost during
+  a call (`sttRecovery`) takes the same path: one stream is opened, in the conversation language, with
+  `contextBias`; a stream in the new language already opening when the loss happens is used as the first
+  reconnection attempt, so the two never open two streams.
+
+```yaml
+mistral:
+  stt: { language: it }        # fixed; reopened in English when the conversation switches
+cascade:
+  languages: { enabled: [it, en], default: it }
+  tts:
+    voices: { en: 01a0f6db-3084-701a-b61c-b6b755947e7f }   # Margaret (en_us)
+  phrases:                     # optional: English has built-in phrases and farewells
+    en: { idlePrompt: Are you still there? }
+  takeMessage: { enabled: true }
+```
+
 Extra events in the agent's JSONL (not yet in `yarn report`):
 
 | Event | What for |
@@ -115,6 +199,13 @@ Extra events in the agent's JSONL (not yet in `yarn report`):
 | `stt_trace` | only with `cascade.traceStt: true`: each transcription event, kind and length (never the text) |
 | `preflight_check` | `yarn preflight` only: one endpoint check (server, model, timings, formats) |
 | `session_ready` | `initMs` = transcription socket, `connectMs` = speech socket, `engine: cascade` |
+| `language_detected` | more than one language: per caller turn, estimated language, words, margin, conversation language, candidate (never the text) |
+| `language_switch` | the conversation language changed: from, to, turn, reason (`long_turn`, `consecutive`) |
+| `voice_switch` | the voice changed: opened in advance or not, connection time, reply wait, turn end → first audio |
+| `function_call` | every function the model calls: per argument, characters and estimated language (never the text) |
+| `stt_switch` | the transcription stream was reopened in the conversation language: connection time, wait for the caller to stop |
+| `stt_recovery` | F2: a lost transcription was recovered or given up: attempts, time down, apology said, caller turn lost |
+| `cascade_end_call` | F2: a hang-up decided by the agent: reason, farewell in the caller's last turn, wait, hung up or kept open |
 
 Runs for phase 0b (agent on the Linux server, bot on an always-on host, one agent per Client ID):
 
@@ -133,7 +224,12 @@ and writes `results/preflight-*.jsonl` (measurements only, transcripts are compa
 ```bash
 yarn preflight                                   # transcription 16 and 8 kHz, speech, chat; eu and global
 yarn preflight --only stt --prompt contatti.wav  # one part, another prompt
+# phase 0c: prompts generated with yarn make-prompts; fixed it against auto, 3 times, 100 ms chunks
+yarn preflight --servers eu --rates 16000 --only stt,tts_switch --languages it,auto --stt-reps 3 --chunk-ms 100 --prompts orari.wav,it-email.wav,en-orari.wav,en-yes.wav --voice <english voice id>
 ```
+
+`yarn make-prompts` writes the multilingual prompts (`en-*.wav`, `it-*.wav`, `seq-*.wav`: REST speech
+converted to 8 kHz 16-bit; ~350 characters) and voice samples to listen to under `recordings/voices-0c/`.
 
 Checked on 2026-12-03 (3 prompts, both servers): transcription accepts 16 and 8 kHz PCM with the same
 words and sends `turn.start`, `turn.eager_end`, `turn.resume` and `turn.end`; Lorenzo is accepted by
@@ -241,6 +337,8 @@ yarn analyze-path [--run <runId>] [--csv ./results]
 # -> first audio -> first frame to 3CX; calls by callId prefix or by bot run
 yarn analyze-turns --call agent-1163,agent-1144 [--each] [--turns]
 yarn analyze-turns --run <runId>[,<runId>]
+# Phase 0c: one row per turn with estimated language, reply language, language and voice switches
+yarn analyze-turns --call agent-1163 --languages
 # Latency perceived on a real phone: pauses between turns in a call recording (WAV, any rate)
 yarn analyze-recording recording.wav --expect 10
 ```

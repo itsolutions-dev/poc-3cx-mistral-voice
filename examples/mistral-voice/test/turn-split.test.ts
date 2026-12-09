@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CascadeTurnEvent, MetricEvent } from '../src/metrics/events.ts';
-import { renderTurnSplit, selectCalls, splitTurns } from '../src/report/turn-split.ts';
+import { renderLanguageTurns, renderTurnSplit, selectCalls, splitTurns } from '../src/report/turn-split.ts';
 
 function turn(callId: string, n: number, base: number, extra: Partial<CascadeTurnEvent> = {}): CascadeTurnEvent {
     // VAD end at base; eager +300; end +800; first word +1000; tts start +1000; first audio +1500.
@@ -45,5 +45,22 @@ describe('analyze-turns', () => {
         const md = renderTurnSplit(split, 'Prova', true);
         expect(md).toContain('| Lato agente (`turn_latency`) | 1410 / 1520 | 2 |');
         expect(md).toContain('| `agent-7-1` | 2 |');
+    });
+
+    it('lists the language and voice changes per turn (phase 0c)', () => {
+        const events: MetricEvent[] = [
+            turn('agent-9-1', 1, 10_000, { language: 'en', replyLanguage: 'en', voiceSwitched: true }),
+            latency('agent-9-1', 10_000, 11_520),
+            { type: 'language_switch', ts: 10_810, callId: 'agent-9-1', turn: 1, sinceCallStartMs: 9000, from: 'it', to: 'en', reason: 'long_turn' },
+            { type: 'voice_switch', ts: 11_500, callId: 'agent-9-1', turn: 1, fromLanguage: 'it', toLanguage: 'en', preopened: true, connectMs: 600, waitMs: 0, confirmToFirstAudioMs: 700, ttsFirstAudioMs: 500 },
+            turn('agent-9-1', 2, 20_000, { language: 'en', replyLanguage: 'it', voiceSwitched: false }),
+            latency('agent-9-1', 20_000, 21_520),
+        ];
+        const split = splitTurns(events, ['agent-9-1']);
+        expect(split.rows[0]).toMatchObject({ language: 'en', languageSwitch: 'long_turn', voiceSwitch: { preopened: true, waitMs: 0, connectMs: 600 } });
+        expect(split.rows[1]).toMatchObject({ languageSwitch: null, voiceSwitch: null });
+        const md = renderLanguageTurns(split, 'Prova');
+        expect(md).toContain('| `agent-9-1` | 1 | en | en | long_turn | sì, 0, 600 | 1520 | 700 |');
+        expect(md).toContain('non coincide con quella della conversazione: 1.');
     });
 });

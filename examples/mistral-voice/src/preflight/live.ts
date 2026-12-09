@@ -43,8 +43,11 @@ export interface SttCheckOptions {
     server: Server;
     model: string;
     sampleRate: 8000 | 16000;
-    language: string;
+    /** ISO 639-1 code; undefined = omitted, the model detects the language. */
+    language: string | undefined;
     stt: CascadeConfig['stt'];
+    /** Audio sent every `chunkMs` (a multiple of 20 ms), at the real-time pace. Default 20 ms, like 3CX. */
+    chunkMs?: number;
     /** Caller prompt, 16-bit mono 8 kHz (as the bot plays it to 3CX). */
     prompt: Int16Array;
     thresholdDbfs: number;
@@ -65,7 +68,8 @@ export interface SttCheckResult extends CheckResult {
  */
 export async function checkStt(o: SttCheckOptions): Promise<SttCheckResult> {
     const { clock } = o;
-    const details: Details = { sampleRate: o.sampleRate };
+    const chunkFrames = Math.max(1, Math.round((o.chunkMs ?? FRAME_MS) / FRAME_MS));
+    const details: Details = { sampleRate: o.sampleRate, language: o.language ?? 'auto', chunkMs: chunkFrames * FRAME_MS };
     const client = new RealtimeTranscription({ apiKey: o.apiKey, server: o.server });
     const turnDetection = Object.fromEntries(Object.entries(o.stt.turnDetection).filter(([, v]) => v !== undefined));
     const t0 = clock.now();
@@ -73,7 +77,7 @@ export async function checkStt(o: SttCheckOptions): Promise<SttCheckResult> {
     try {
         conn = await client.connect(o.model, {
             audioFormat: { encoding: 'pcm_s16le', sampleRate: o.sampleRate },
-            language: o.language,
+            ...(o.language === undefined ? {} : { language: o.language }),
             targetStreamingDelayMs: o.stt.targetStreamingDelayMs,
             turnDetection,
             timeoutMs: CONNECT_TIMEOUT_MS,
@@ -152,14 +156,20 @@ export async function checkStt(o: SttCheckOptions): Promise<SttCheckResult> {
     let silenceSentMs = 0;
     const start = clock.now();
     try {
-        for (let i = 0; i < promptFrames + silenceFrames; i++) {
+        const frameAt = (i: number): Int16Array => {
+            const frame = i < promptFrames ? o.prompt.subarray(i * TCX_FRAME_SAMPLES, (i + 1) * TCX_FRAME_SAMPLES) : new Int16Array(TCX_FRAME_SAMPLES);
+            return frame.length === TCX_FRAME_SAMPLES ? frame : Int16Array.from({ length: TCX_FRAME_SAMPLES }, (_, k) => frame[k] ?? 0);
+        };
+        const totalFrames = promptFrames + silenceFrames;
+        for (let i = 0; i < totalFrames; i += chunkFrames) {
             if (i >= promptFrames && marks.endAt.length > 0 && clock.now() - (marks.endAt[0] ?? 0) > 300) break;
             await sleep(start + i * FRAME_MS - clock.now());
-            const frame = i < promptFrames ? o.prompt.subarray(i * TCX_FRAME_SAMPLES, (i + 1) * TCX_FRAME_SAMPLES) : new Int16Array(TCX_FRAME_SAMPLES);
-            const padded = frame.length === TCX_FRAME_SAMPLES ? frame : Int16Array.from({ length: TCX_FRAME_SAMPLES }, (_, k) => frame[k] ?? 0);
-            await connection.sendAudio(int16ToBytes(up.process(padded)));
-            if (i === speechEndIdx) speechEndAt = clock.now();
-            if (i >= promptFrames) silenceSentMs += FRAME_MS;
+            const n = Math.min(chunkFrames, totalFrames - i);
+            const chunk = new Int16Array(n * TCX_FRAME_SAMPLES);
+            for (let k = 0; k < n; k++) chunk.set(frameAt(i + k), k * TCX_FRAME_SAMPLES);
+            await connection.sendAudio(int16ToBytes(up.process(chunk)));
+            if (speechEndIdx >= i && speechEndIdx < i + n) speechEndAt = clock.now();
+            for (let k = 0; k < n; k++) if (i + k >= promptFrames) silenceSentMs += FRAME_MS;
         }
         await connection.flushAudio();
         await connection.endAudio();
@@ -220,6 +230,8 @@ export interface TtsCheckOptions {
     /** Generations on the same connection (append + flush, wait for done). */
     reps: number;
     clock: Clock;
+    /** Wait this long after the connection opens before the first text (a connection opened in advance). */
+    idleBeforeMs?: number;
 }
 
 export interface TtsCheckResult extends CheckResult {
@@ -265,6 +277,8 @@ export async function checkTts(o: TtsCheckOptions): Promise<TtsCheckResult> {
     const totalMs: number[] = [];
     let firstAudio = new Uint8Array(0);
     let sessionUpdated = false;
+    if (o.idleBeforeMs !== undefined && o.idleBeforeMs > 0) await sleep(o.idleBeforeMs);
+    details['idleBeforeMs'] = o.idleBeforeMs ?? 0;
     try {
         for (let rep = 0; rep < o.reps; rep++) {
             const chunks: Uint8Array[] = [];

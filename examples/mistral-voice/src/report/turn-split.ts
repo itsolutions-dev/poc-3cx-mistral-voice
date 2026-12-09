@@ -50,6 +50,14 @@ export interface TurnRow {
     ttsReopened: number | null;
     toolCalls: number;
     cancelled: boolean;
+    /** Phase 0c, with more than one language: conversation language of the reply, null otherwise. */
+    language: string | null;
+    /** Language estimated on the reply text. */
+    replyLanguage: string | null;
+    /** The conversation language changed on this turn (language_switch reason). */
+    languageSwitch: string | null;
+    /** The voice changed for this reply: opened in advance, reply wait (voice_switch). */
+    voiceSwitch: { preopened: boolean; waitMs: number | null; connectMs: number | null } | null;
 }
 
 export interface CallTurns {
@@ -127,6 +135,8 @@ function splitCall(callId: string, events: readonly MetricEvent[]): CallTurns {
     const latencies = ofType(mine, 'turn_latency').filter((l: TurnLatencyEvent) => l.side === 'agent');
     const traces = ofType(mine, 'stt_trace');
     const bargeIns = ofType(mine, 'cascade_barge_in');
+    const switches = ofType(mine, 'language_switch');
+    const voices = ofType(mine, 'voice_switch');
     const used = new Set<TurnLatencyEvent>();
     const rows: TurnRow[] = [];
     let unpaired = 0;
@@ -178,6 +188,10 @@ function splitCall(callId: string, events: readonly MetricEvent[]): CallTurns {
             ttsReopened: t.ttsReopened ?? null,
             toolCalls: t.toolCalls,
             cancelled: t.cancelled,
+            language: t.language ?? null,
+            replyLanguage: t.replyLanguage ?? null,
+            languageSwitch: switches.find((x) => x.turn === t.turn)?.reason ?? null,
+            voiceSwitch: ((v) => (v === undefined ? null : { preopened: v.preopened, waitMs: v.waitMs, connectMs: v.connectMs }))(voices.find((x) => x.turn === t.turn)),
         });
         previousEnd = turnEnd;
     }
@@ -224,6 +238,27 @@ export function splitTurns(events: readonly MetricEvent[], callIds: readonly str
 const ms = (v: number | null): string => (v === null ? '—' : String(Math.round(v)));
 const dist = (d: Distribution): string => (d.n === 0 ? '—' : `${ms(d.p50)} / ${ms(d.p95)}`);
 const yesNo = (v: boolean | null): string => (v === null ? '—' : v ? 'sì' : 'no');
+
+/**
+ * Phase 0c: one row per turn with the conversation language, language and voice changes, and
+ * the agent-side latency; then the latency of the replies right after a voice change.
+ */
+export function renderLanguageTurns(split: TurnSplit, title: string): string {
+    const lines: string[] = [`## ${title}: lingue`, ''];
+    lines.push('| Chiamata | Turno | Lingua | Lingua stimata della risposta | Cambio di lingua | Cambio di voce (anticipata, attesa, apertura ms) | Lato agente | `turn.end` → primo audio |');
+    lines.push('| --- | --- | --- | --- | --- | --- | --- | --- |');
+    for (const r of split.rows) {
+        const v = r.voiceSwitch === null ? '—' : `${r.voiceSwitch.preopened ? 'sì' : 'no'}, ${ms(r.voiceSwitch.waitMs)}, ${ms(r.voiceSwitch.connectMs)}`;
+        lines.push(`| \`${r.callId}\` | ${r.turn} | ${r.language ?? '—'} | ${r.replyLanguage ?? '—'} | ${r.languageSwitch ?? '—'} | ${v} | ${ms(r.latencyMs)} | ${ms(r.endToAudioMs)} |`);
+    }
+    lines.push('');
+    const after = split.rows.filter((r) => r.voiceSwitch !== null);
+    const others = split.rows.filter((r) => r.voiceSwitch === null);
+    lines.push(`Risposte dopo un cambio di voce: ${after.length}, lato agente p50 / p95 ${dist(distribution(after.map((r) => r.latencyMs)))}; `
+        + `le altre: ${others.length}, ${dist(distribution(others.map((r) => r.latencyMs)))}. `
+        + `Risposte la cui lingua stimata non coincide con quella della conversazione: ${split.rows.filter((r) => r.language !== null && r.replyLanguage !== null && r.replyLanguage !== r.language).length}.`, '');
+    return lines.join('\n');
+}
 
 export function renderTurnSplit(split: TurnSplit, title: string, perTurn: boolean): string {
     const lines: string[] = [`## ${title}`, ''];

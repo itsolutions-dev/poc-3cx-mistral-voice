@@ -1,13 +1,19 @@
 import { Float32Carry } from '../../audio/pcm.ts';
+import { endCallPrompt } from '../../config.ts';
 import type { CascadeConfig, PricingConfig } from '../../config.ts';
 import { errorMessage } from '../../errors.ts';
 import { maskText } from '../../log.ts';
-import type { CallUsageEvent, CascadeBargeInEvent, CascadeEndCallEvent, CascadeTurnEvent, SttRecoveryEvent, TtsUsageEvent } from '../../metrics/events.ts';
+import type { CallUsageEvent, CascadeBargeInEvent, CascadeEndCallEvent, CascadeTurnEvent, FunctionCallEvent, SttRecoveryEvent, TtsUsageEvent } from '../../metrics/events.ts';
 import { callerHangup, recordCallError, round2 } from '../voice-engine.ts';
 import type { EngineCall, VoiceEngine } from '../voice-engine.ts';
 import { SpeechOutput } from './speech-output.ts';
 import { SpeakableText } from './spoken-numbers.ts';
 import { calendar, openingState, weeklySummary } from './opening-hours.ts';
+import { LanguageTracker, estimateLanguage, languageName } from './language.ts';
+import type { TurnLanguage } from './language.ts';
+import { farewellsFor, phraseFor } from './phrases.ts';
+import type { Phrase, PhraseKind } from './phrases.ts';
+import { systemPrompt } from './prompt.ts';
 import { countWords, firstSentenceLength, isFarewell, sameWords, toolName } from './text.ts';
 import type { ChatMessage, LlmClient, LlmToolCall, SttConnector, SttEvent, SttStream, ToolSpec, TtsConnector, TtsEvent, TtsStream } from './ports.ts';
 
@@ -28,6 +34,10 @@ export interface CascadeEngineDeps {
     serverHost: string;
     /** Date and time written in the system prompt; defaults to the system clock. */
     wallClock?: (() => Date) | undefined;
+    /** mistral.tts.voiceId: the voice of a language without an entry in cascade.tts.voices. */
+    defaultVoiceId?: string | undefined;
+    /** Fixed transcription language (mistral.stt.language); undefined = auto (detected by the model). */
+    sttLanguage?: string | undefined;
 }
 
 /** Tool rounds per reply (a tool result can ask for another tool). */
@@ -121,6 +131,10 @@ interface Reply {
     genTail: 'none' | 'punct' | 'punct_space';
     /** Generations of this reply closed before its last one, whose `done` has not come yet. */
     chunksOpen: number;
+    /** Conversation language the reply is generated and spoken in. */
+    language: string;
+    /** The speech connection was replaced with another voice for this reply. */
+    voiceSwitch: VoiceSwitch | null;
     metrics: {
         startedOn: 'eager_end' | 'end';
         eagerEndAt: number | null;
@@ -142,6 +156,32 @@ interface Reply {
 }
 
 type DiscardReason = 'resume' | 'text' | 'other';
+
+interface VoiceSwitch {
+    fromLanguage: string;
+    toLanguage: string;
+    preopened: boolean;
+    /** The new connection started opening (in advance, or when the reply needed it). */
+    openedAt: number;
+    /** The reply asked for the new voice (its first text was ready). */
+    requestedAt: number;
+    readyAt: number | null;
+    recorded: boolean;
+}
+
+/** A speech connection with another voice, opened before a reply needs it. */
+interface Standby {
+    voice: string;
+    language: string;
+    openedAt: number;
+    connectMs: number | null;
+    /** Null if it failed to open or was dropped. */
+    promise: Promise<TtsStream | null>;
+    /** Handed to a reply: no longer closed with the standby. */
+    taken: boolean;
+}
+
+
 
 /**
  * A possible barge-in: the reply is paused (its audio kept), and cancelled only if
@@ -180,6 +220,25 @@ interface SttDown {
     timer: ReturnType<typeof setTimeout> | null;
 }
 
+/**
+ * A transcription stream opened to replace the current one. A language switch
+ * (cascade.languages.reopenStt) and a recovery after a loss (cascade.sttRecovery) share it:
+ * at most one is open at a time, so the two cases never open two streams.
+ */
+interface SttOpening {
+    /** undefined = auto (no language sent). */
+    language: string | undefined;
+    /** Caller turn whose language switch asked for it; null for a recovery. */
+    turn: number | null;
+    openedAt: number;
+    readyAt: number | null;
+    stream: SttStream | null;
+    /** Replaced by another opening, or the call ended: a stream that opens later is closed. */
+    dropped: boolean;
+    /** true once the stream is open and handed to trySwapStt; false if it was dropped; rejects on failure. */
+    settled: Promise<boolean>;
+}
+
 /** State of one call. Every handler runs on the event loop: no locking needed. */
 class CascadeCall {
     private readonly call: EngineCall;
@@ -190,8 +249,25 @@ class CascadeCall {
     private readonly tools: ToolSpec[];
     private readonly history: ChatMessage[] = [];
     private stt: SttStream | null = null;
+    /** Language of the current transcription stream (undefined = auto). */
+    private sttStreamLanguage: string | undefined;
+    /** A transcription stream being opened to replace the current one (language switch or recovery). */
+    private sttOpening: SttOpening | null = null;
+    /** Audio seconds of the transcription streams already replaced (from their `done`). */
+    private sttSecondsBefore = 0;
     private tts: TtsStream | null = null;
     private ttsReady: Promise<TtsStream | null> = Promise.resolve(null);
+    /** Bumped at each connection replacement: a connection that opens after a newer one is dropped. */
+    private ttsEpoch = 0;
+    /** More than one language enabled (phase 0c); otherwise nothing below changes the behaviour. */
+    private readonly multilingual: boolean;
+    private readonly languages: LanguageTracker;
+    private readonly defaultVoice: string;
+    /** Voice of the current (or opening) speech connection, and its language. */
+    private ttsVoice: string;
+    private ttsLanguage: string;
+    private standby: Standby | null = null;
+    private callStartedAt = 0;
     private ending = false;
     private welcomeSpoken: string | null = null;
     private fatal: ((reason: string) => void) | null = null;
@@ -205,6 +281,8 @@ class CascadeCall {
     private callerTurnOpen = false;
     /** The caller's last confirmed turn was a farewell (cascade.endCall.farewellSilenceMs). */
     private lastTurnFarewell = false;
+    /** cascade.endCall.farewells plus those of the other enabled languages (cascade.phrases). */
+    private readonly farewells: string[];
     /** The transcription connection is lost and being replaced (cascade.sttRecovery). */
     private sttDown: SttDown | null = null;
     /** Last time the caller or the agent was heard (cascade.idle). */
@@ -236,7 +314,7 @@ class CascadeCall {
     private sttDone: { resolve: () => void; promise: Promise<void> };
     private readonly usage = {
         sttBytes: 0, sttAudioSeconds: null as number | null, llmRequests: 0, promptTokens: 0, completionTokens: 0, ttsChars: 0, ttsSamples: 0,
-        ttsCharsDiscarded: 0, specTtsGenerations: 0, specTtsDiscarded: 0, ttsReopened: 0,
+        ttsCharsDiscarded: 0, specTtsGenerations: 0, specTtsDiscarded: 0, ttsReopened: 0, voiceSwitches: 0, ttsPreopened: 0, sttReopened: 0,
     };
 
     constructor(call: EngineCall, deps: CascadeEngineDeps) {
@@ -258,7 +336,33 @@ class CascadeCall {
                 parameters: { type: 'object', properties: { richiesta: { type: 'string', description: 'Cosa chiede il cliente' } }, required: [] },
             });
         }
+        const message = deps.cascade.takeMessage;
+        if (message.enabled) {
+            this.tools.push({
+                name: message.name,
+                description: message.description,
+                parameters: {
+                    type: 'object',
+                    properties: {
+                        nome: { type: 'string', description: 'Nome del cliente' },
+                        messaggio: { type: 'string', description: 'Il messaggio per la filiale, scritto in italiano' },
+                        ricontatto: { type: 'boolean', description: 'true se il cliente vuole essere richiamato' },
+                        telefono: { type: 'string', description: 'Numero di telefono del cliente, con le cifre dette da lui. Obbligatorio se ricontatto è true; altrimenti solo se il cliente lo dà' },
+                        fascia_oraria: { type: 'string', description: 'Quando richiamarlo, scritto in italiano (per esempio «domani mattina»). Obbligatoria se ricontatto è true' },
+                    },
+                    required: ['nome', 'messaggio', 'ricontatto'],
+                },
+            });
+        }
         if (end.enabled) this.tools.push({ name: end.name, description: end.description, parameters: { type: 'object', properties: {}, required: [] } });
+        const langs = deps.cascade.languages;
+        this.multilingual = langs.enabled.length > 1;
+        this.languages = new LanguageTracker(langs.enabled, langs.default, langs.switch);
+        this.defaultVoice = deps.defaultVoiceId ?? 'default';
+        this.ttsLanguage = langs.default;
+        this.sttStreamLanguage = deps.sttLanguage;
+        this.ttsVoice = this.multilingual ? this.voiceFor(langs.default) : this.defaultVoice;
+        this.farewells = farewellsFor(deps.cascade);
         this.dateFormat = new Intl.DateTimeFormat('it-IT', {
             timeZone: deps.cascade.llm.timeZone,
             weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit',
@@ -273,6 +377,7 @@ class CascadeCall {
     async run(): Promise<string> {
         const { call } = this;
         const startedAt = call.clock.now();
+        this.callStartedAt = startedAt;
         if (call.callerGone.aborted) return 'caller_hangup_before_start';
         let reason = 'unknown';
         try {
@@ -295,7 +400,7 @@ class CascadeCall {
         const t0 = clock.now();
         const [stt, tts] = await Promise.allSettled([
             this.deps.stt().then((s) => ({ s, ms: clock.now() - t0 })),
-            this.deps.tts().then((s) => ({ s, ms: clock.now() - t0 })),
+            this.deps.tts(this.voiceArg(this.ttsVoice)).then((s) => ({ s, ms: clock.now() - t0 })),
         ]);
         if (stt.status === 'fulfilled') this.stt = stt.value.s;
         if (tts.status === 'fulfilled') this.setTts(tts.value.s);
@@ -361,10 +466,21 @@ class CascadeCall {
         }
     }
 
+    /**
+     * Reads one transcription stream. A stream replaced by another (language switch, recovery)
+     * only gives its final usage; the current stream ending or failing is a loss (sttRecovery).
+     */
     private async listen(stt: SttStream): Promise<void> {
         try {
             for await (const event of stt.events()) {
-                if (stt !== this.stt) return; // replaced after a loss
+                if (stt !== this.stt) {
+                    // Replaced: only its final usage counts.
+                    if (event.kind === 'done') {
+                        this.sttSecondsBefore += event.audioSeconds ?? 0;
+                        return;
+                    }
+                    continue;
+                }
                 if (this.ending && event.kind !== 'done') continue;
                 if (this.onSttEvent(event)) return;
             }
@@ -398,11 +514,13 @@ class CascadeCall {
                 this.callerTurnOpen = false;
                 this.onTurnEnd();
                 break;
-            case 'done':
-                // Of the last connection only: a lost one sends no usage.
-                this.usage.sttAudioSeconds = event.audioSeconds;
+            case 'done': {
+                // Of the current connection, plus the streams it replaced (a lost one sends no usage).
+                const before = this.sttSecondsBefore;
+                this.usage.sttAudioSeconds = event.audioSeconds === null ? (before > 0 ? before : null) : event.audioSeconds + before;
                 this.sttDone.resolve();
                 return true;
+            }
             case 'error': {
                 this.call.recorder.record({
                     type: 'call_error', ts: this.call.clock.now(), side: 'agent', callId: this.call.callId,
@@ -419,7 +537,119 @@ class CascadeCall {
         return false;
     }
 
-    /* ---------------- transcription recovery (cascade.sttRecovery) ---------------- */
+    /* -------- transcription stream replacement: language switch (reopenStt) and recovery (sttRecovery) -------- */
+
+    /**
+     * Language of a new transcription stream: the conversation language when the transcription has
+     * a fixed language and cascade.languages.reopenStt is on, otherwise the configured one
+     * (undefined = auto). With one language it is always mistral.stt.language, as before.
+     */
+    private sttTargetLanguage(): string | undefined {
+        const fixed = this.deps.sttLanguage;
+        if (fixed === undefined) return undefined;
+        return this.multilingual && this.cfg.languages.reopenStt ? this.languages.language : fixed;
+    }
+
+    /**
+     * The only way a transcription stream is opened after the first one. An opening already in
+     * progress in the same language is reused (a loss during a language switch does not open a
+     * second stream); one in another language is dropped. contextBias goes with every connection
+     * (sttSessionOptions).
+     */
+    private openStt(language: string | undefined, turn: number | null, timeoutMs: number): SttOpening {
+        const current = this.sttOpening;
+        if (current !== null) {
+            if (current.language === language) return current;
+            this.dropSttOpening();
+        }
+        const opening: SttOpening = {
+            language, turn, openedAt: this.call.clock.now(), readyAt: null, stream: null, dropped: false, settled: Promise.resolve(false),
+        };
+        opening.settled = connectWithin(() => this.deps.stt(language), timeoutMs).then(
+            (stream) => {
+                if (this.ending || opening.dropped) {
+                    void stream.close().catch(() => undefined);
+                    return false;
+                }
+                opening.stream = stream;
+                opening.readyAt = this.call.clock.now();
+                this.trySwapStt();
+                return true;
+            },
+            (err: unknown) => {
+                if (this.sttOpening === opening) this.sttOpening = null;
+                // A language switch only: the current stream keeps working, the switch is lost.
+                if (this.sttDown === null && !this.ending) this.call.log.warn({ err: errorMessage(err), language }, 'transcription stream in the new language failed to open');
+                throw err;
+            },
+        );
+        // A failed language switch is only logged; a recovery attempt reads the error from `settled`.
+        opening.settled.catch(() => undefined);
+        this.sttOpening = opening;
+        return opening;
+    }
+
+    private dropSttOpening(): void {
+        const opening = this.sttOpening;
+        if (opening === null) return;
+        this.sttOpening = null;
+        opening.dropped = true;
+        if (opening.stream !== null) void opening.stream.close().catch(() => undefined);
+    }
+
+    /**
+     * cascade.languages.reopenStt: after a language switch, a stream in the conversation language
+     * is opened next to the current one; the audio moves to it once it is ready and the caller is
+     * not speaking, so the caller is never left without transcription while it opens.
+     */
+    private reopenStt(turn: number): void {
+        if (!this.multilingual || !this.cfg.languages.reopenStt || this.deps.sttLanguage === undefined || this.ending) return;
+        // While the transcription is down, the recovery opens in the conversation language.
+        if (this.sttDown !== null) return;
+        const language = this.sttTargetLanguage();
+        if (this.sttOpening?.language === language) return;
+        this.dropSttOpening();
+        if (language === this.sttStreamLanguage) return;
+        this.openStt(language, turn, this.cfg.sttRecovery.connectTimeoutMs);
+    }
+
+    /**
+     * Moves the audio to the opened stream: at once after a loss (nothing is listening), otherwise
+     * when the caller is between turns.
+     */
+    private trySwapStt(): void {
+        const opening = this.sttOpening;
+        if (opening?.stream == null || opening.readyAt === null || this.ending) return;
+        const down = this.sttDown;
+        if (down === null && (this.callerTurnOpen || this.userText !== '' || this.settleTimer !== null || this.lateTurnEndAt !== null)) return;
+        this.sttOpening = null;
+        this.installStt(opening.stream, opening, opening.readyAt, down);
+    }
+
+    /** The new stream becomes the current one; the replaced one is asked for its usage, then closed. */
+    private installStt(stream: SttStream, opening: SttOpening, readyAt: number, down: SttDown | null): void {
+        const old = this.stt;
+        const from = this.sttStreamLanguage;
+        this.stt = stream;
+        this.sttStreamLanguage = opening.language;
+        this.eagerEndAt = null;
+        void this.listen(stream);
+        if (opening.language !== from) {
+            const now = this.call.clock.now();
+            this.usage.sttReopened++;
+            this.call.recorder.record({
+                type: 'stt_switch', ts: now, callId: this.call.callId, turn: opening.turn ?? this.turn, from: from ?? 'auto', to: opening.language ?? 'auto',
+                connectMs: round2(readyAt - opening.openedAt), waitMs: round2(now - readyAt),
+            });
+        }
+        if (old !== null) {
+            void old.end().catch(() => undefined).then(() => sleep(STT_DONE_TIMEOUT_MS)).then(() => old.close().catch(() => undefined));
+        }
+        if (down === null) return;
+        this.onSttRecovered(down, stream);
+        // The conversation language changed while the transcription was down (not expected: no turn without it).
+        if (this.sttTargetLanguage() !== this.sttStreamLanguage) this.reopenStt(this.turn);
+    }
 
     private onSttLost(stt: SttStream, err: unknown): void {
         if (this.ending || stt !== this.stt || this.sttDown !== null) return;
@@ -435,12 +665,17 @@ class CascadeCall {
         void stt.close().catch(() => undefined);
         this.dropCallerTurn();
         if (cfg.giveUpMs === 0) {
+            this.dropSttOpening();
             this.fatal?.('stt_failed');
             return;
         }
         const down: SttDown = { since: now, attempts: 0, apologized: false, turnLost, timer: null };
         this.sttDown = down;
         down.timer = setInterval(() => this.maybeApologize(down), IDLE_CHECK_MS);
+        // A stream in the conversation language already opening (language switch) is the first attempt;
+        // one in another language is dropped. If it is already open, it takes over at once.
+        if (this.sttOpening !== null && this.sttOpening.language !== this.sttTargetLanguage()) this.dropSttOpening();
+        this.trySwapStt();
         void this.reconnectStt(down);
     }
 
@@ -469,20 +704,17 @@ class CascadeCall {
             const left = deadline - this.call.clock.now();
             if (left <= 0) break;
             down.attempts++;
+            const opening = this.openStt(this.sttTargetLanguage(), null, Math.min(cfg.connectTimeoutMs, left));
             try {
-                const stt = await connectWithin(this.deps.stt, Math.min(cfg.connectTimeoutMs, left));
-                if (this.ending || this.sttDown !== down) {
-                    void stt.close().catch(() => undefined);
-                    return;
-                }
-                this.onSttRecovered(down, stt);
-                return;
+                // true: installed by trySwapStt (sttDown is cleared); false: dropped.
+                await opening.settled;
             } catch (err) {
                 this.call.recorder.record({
                     type: 'call_error', ts: this.call.clock.now(), side: 'agent', callId: this.call.callId,
                     stage: 'session', code: 'stt_reconnect_failed', message: errorMessage(err), fatal: false,
                 });
             }
+            if (this.ending || this.sttDown !== down) return;
         }
         if (this.ending || this.sttDown !== down) return;
         this.giveUpStt(down);
@@ -496,19 +728,17 @@ class CascadeCall {
         down.apologized = true;
         if (down.timer !== null) clearInterval(down.timer);
         down.timer = null;
-        this.sayNotice(this.cfg.sttRecovery.apology);
+        this.sayNotice(this.phrase('sttApology'));
     }
 
+    /** The stream is already current and listened to (installStt). */
     private onSttRecovered(down: SttDown, stt: SttStream): void {
         if (down.timer !== null) clearInterval(down.timer);
         down.timer = null;
         this.sttDown = null;
-        this.stt = stt;
-        void this.listen(stt);
         this.recordSttRecovery(down, 'recovered');
         this.call.log.info({ attempts: down.attempts, downMs: Math.round(this.call.clock.now() - down.since) }, 'transcription recovered');
-        const cfg = this.cfg.sttRecovery;
-        const text = down.apologized ? cfg.resumed : down.turnLost ? cfg.repeat : null;
+        const text = down.apologized ? this.phrase('sttResumed') : down.turnLost ? this.phrase('sttRepeat') : null;
         if (text === null) return;
         const turn = this.turn;
         // Not if the caller has already started again.
@@ -517,13 +747,14 @@ class CascadeCall {
 
     private giveUpStt(down: SttDown): void {
         if (down.timer !== null) clearInterval(down.timer);
+        this.dropSttOpening();
         this.recordSttRecovery(down, 'gave_up');
         this.call.recorder.record({
             type: 'call_error', ts: this.call.clock.now(), side: 'agent', callId: this.call.callId,
             stage: 'session', code: 'stt_failed', message: `transcription not back after ${down.attempts} attempts`, fatal: true,
         });
         this.call.log.error({ attempts: down.attempts }, 'transcription not recovered: hanging up');
-        this.sayWhenQuiet(this.cfg.sttRecovery.goodbye, () => true, (reply) => this.hangupAfterReply(reply, 'stt_failed'));
+        this.sayWhenQuiet(this.phrase('sttGoodbye'), () => true, (reply) => this.hangupAfterReply(reply, 'stt_failed'));
         // If the goodbye cannot be played either, the call ends anyway.
         down.timer = setTimeout(() => this.fatal?.('stt_failed'), 30_000);
     }
@@ -543,25 +774,25 @@ class CascadeCall {
     }
 
     /** A fixed sentence of the agent, kept in the history so that the caller's answer has its context. */
-    private sayNotice(text: string): Reply {
-        const reply = this.startReply(null, text, false, false);
+    private sayNotice(phrase: Phrase): Reply {
+        const reply = this.startReply(null, phrase.text, false, false, phrase.language);
         // Never as the first message: a conversation must not open with the assistant.
         if (this.history.length > 0) {
-            this.history.push({ role: 'assistant', content: text });
+            this.history.push({ role: 'assistant', content: phrase.text });
             this.trimHistory();
         }
         return reply;
     }
 
-    /** Says `text` once no reply is being generated or played, if `wanted` still holds then. */
-    private sayWhenQuiet(text: string, wanted: () => boolean, after?: (reply: Reply) => void): void {
+    /** Says `phrase` once no reply is being generated or played, if `wanted` still holds then. */
+    private sayWhenQuiet(phrase: Phrase, wanted: () => boolean, after?: (reply: Reply) => void): void {
         const tick = (): void => {
             if (this.ending || !wanted()) return;
             if (this.isReplyInProgress()) {
                 setTimeout(tick, HANGUP_CHECK_MS);
                 return;
             }
-            const reply = this.sayNotice(text);
+            const reply = this.sayNotice(phrase);
             after?.(reply);
         };
         tick();
@@ -679,16 +910,18 @@ class CascadeCall {
             return;
         }
         this.call.log.debug({ text: maskText(text) }, 'caller turn');
-        this.lastTurnFarewell = isFarewell(text, this.cfg.endCall.farewells);
+        const turnLanguage = this.multilingual ? this.languages.commit(text) : null;
+        const language = this.languages.language;
+        this.lastTurnFarewell = isFarewell(text, this.farewells);
         this.keepCallOpen();
         const spec = this.speculative;
         this.speculative = null;
         let reply: Reply;
-        if (spec !== null && sameWords(spec.userText ?? '', text) && !spec.cancelled) {
+        if (spec !== null && sameWords(spec.userText ?? '', text) && !spec.cancelled && spec.language === language) {
             reply = spec;
         } else {
             if (spec !== null) this.discardReply(spec, 'text');
-            reply = this.startReply(text, null, false);
+            reply = this.startReply(text, null, false, true, language);
         }
         reply.metrics.turnEndAt = turnEndAt;
         reply.metrics.eagerEndAt = eagerEndAt;
@@ -700,14 +933,181 @@ class CascadeCall {
         this.resetDiscarded();
         this.commitUser(text);
         this.confirmReply(reply);
+        if (turnLanguage !== null) this.onTurnLanguage(reply, turnLanguage);
+        else this.trySwapStt();
+    }
+
+    /** Language events of a confirmed caller turn; the voice of a near switch is opened in advance. */
+    private onTurnLanguage(reply: Reply, t: TurnLanguage): void {
+        const now = this.call.clock.now();
+        const base = { ts: now, callId: this.call.callId, turn: reply.turn, sinceCallStartMs: round2(now - this.callStartedAt) };
+        this.call.recorder.record({
+            type: 'language_detected', ...base,
+            language: t.estimate.language, words: t.estimate.words, margin: t.estimate.margin,
+            conversationLanguage: t.language, candidate: t.candidate,
+        });
+        if (t.switched !== null) {
+            this.call.recorder.record({ type: 'language_switch', ...base, from: t.switched.from, to: t.switched.to, reason: t.switched.reason });
+            this.call.log.info({ from: t.switched.from, to: t.switched.to, reason: t.switched.reason }, 'conversation language changed');
+        }
+        this.preopenFor(t);
+        this.trimStandby(t);
+        if (t.switched !== null) this.reopenStt(reply.turn);
+        this.trySwapStt();
+    }
+
+    /** Language of a reply started before the turn is confirmed: what the confirmation would decide. */
+    private speculativeLanguage(text: string): string {
+        if (!this.multilingual) return this.languages.language;
+        const t = this.languages.evaluate(text);
+        this.preopenFor(t);
+        return t.language;
+    }
+
+    private voiceFor(language: string): string {
+        return this.cfg.tts.voices[language] ?? this.defaultVoice;
+    }
+
+    /** The connector's argument: omitted for the configured voice, so one language behaves as before. */
+    private voiceArg(voice: string): string | undefined {
+        return voice === this.defaultVoice ? undefined : voice;
+    }
+
+    /** A switch has just been decided, or is one turn away: open the new voice now. */
+    private preopenFor(t: TurnLanguage): void {
+        const target = t.switched !== null ? t.language : t.candidate;
+        if (target !== null) this.preopen(target);
+    }
+
+    private preopen(language: string): void {
+        if (!this.multilingual || !this.cfg.languages.preopenVoice || this.ending) return;
+        const voice = this.voiceFor(language);
+        if (voice === this.ttsVoice || this.standby?.voice === voice) return;
+        this.closeStandby();
+        const openedAt = this.call.clock.now();
+        const standby: Standby = { voice, language, openedAt, connectMs: null, promise: Promise.resolve(null), taken: false };
+        standby.promise = this.deps.tts(this.voiceArg(voice)).then(
+            (tts) => {
+                standby.connectMs = this.call.clock.now() - openedAt;
+                if (this.ending || (!standby.taken && this.standby !== standby)) {
+                    void tts.close().catch(() => undefined);
+                    return null;
+                }
+                return tts;
+            },
+            (err: unknown) => {
+                this.call.log.warn({ err: errorMessage(err) }, 'speech connection opened in advance failed');
+                return null;
+            },
+        );
+        this.standby = standby;
+        this.usage.ttsPreopened++;
+    }
+
+    /** Drops a connection opened in advance for a switch that is no longer near. */
+    private trimStandby(t: TurnLanguage): void {
+        const standby = this.standby;
+        if (standby === null) return;
+        const wanted = [this.voiceFor(t.language), ...(t.candidate === null ? [] : [this.voiceFor(t.candidate)])];
+        if (!wanted.includes(standby.voice) || standby.voice === this.ttsVoice) this.closeStandby();
+    }
+
+    private closeStandby(): void {
+        const standby = this.standby;
+        if (standby === null) return;
+        this.standby = null;
+        if (!standby.taken) void standby.promise.then((tts) => tts?.close().catch(() => undefined));
+    }
+
+    /**
+     * Before a reply speaks: if its language has another voice, replace the connection. It runs
+     * when the reply's first text is ready, so the previous reply's generation is over (or that
+     * reply was cancelled): the voice never changes in the middle of a reply.
+     */
+    private ensureVoice(reply: Reply): void {
+        if (!this.multilingual || reply.cancelled) return;
+        const voice = this.voiceFor(reply.language);
+        if (voice === this.ttsVoice) return;
+        const now = this.call.clock.now();
+        const old = this.tts;
+        this.tts = null;
+        this.carry.reset();
+        this.ttsGen.chars = 0;
+        this.ttsGen.samples = 0;
+        if (old !== null) void old.close().catch(() => undefined);
+        const standby = this.standby?.voice === voice ? this.standby : null;
+        const sw: VoiceSwitch = {
+            fromLanguage: this.ttsLanguage, toLanguage: reply.language, preopened: standby !== null,
+            openedAt: standby?.openedAt ?? now, requestedAt: now, readyAt: null, recorded: false,
+        };
+        reply.voiceSwitch = sw;
+        this.usage.voiceSwitches++;
+        let source: Promise<TtsStream> | undefined;
+        if (standby !== null) {
+            standby.taken = true;
+            this.standby = null;
+            // Opened in advance but failed or closed meanwhile: open a new one (not counted as in advance).
+            source = standby.promise.then((tts) => {
+                if (tts !== null && tts.isClosed?.() !== true) return tts;
+                sw.preopened = false;
+                sw.openedAt = this.call.clock.now();
+                return this.deps.tts(this.voiceArg(voice));
+            });
+        } else {
+            this.closeStandby();
+        }
+        this.ttsLanguage = reply.language;
+        void this.openTts(voice, source).then((tts) => {
+            if (tts !== null) sw.readyAt = this.call.clock.now();
+        });
+    }
+
+    /** Writes voice_switch once the switched reply has its first audio, or ends without. */
+    private recordVoiceSwitch(reply: Reply): void {
+        const sw = reply.voiceSwitch;
+        if (sw === null || sw.recorded) return;
+        sw.recorded = true;
+        const m = reply.metrics;
+        this.call.recorder.record({
+            type: 'voice_switch',
+            ts: this.call.clock.now(),
+            callId: this.call.callId,
+            turn: reply.turn,
+            fromLanguage: sw.fromLanguage,
+            toLanguage: sw.toLanguage,
+            preopened: sw.preopened,
+            connectMs: sw.readyAt === null ? null : round2(sw.readyAt - sw.openedAt),
+            waitMs: sw.readyAt === null ? null : round2(Math.max(0, sw.readyAt - sw.requestedAt)),
+            confirmToFirstAudioMs: m.ttsFirstAudioAt === null || reply.userText === null || m.confirmedAt === null ? null : round2(m.ttsFirstAudioAt - m.confirmedAt),
+            ttsFirstAudioMs: m.ttsFirstAudioAt === null || m.ttsStartAt === null ? null : round2(m.ttsFirstAudioAt - m.ttsStartAt),
+        });
+    }
+
+    /**
+     * A fixed phrase in `language`, or the Italian one (the default language) when it has no
+     * translation; `language` says which one it is, so that it is spoken with the right voice.
+     */
+    private phrase(kind: PhraseKind, language = this.languages.language): Phrase {
+        return phraseFor(this.cfg, kind, language);
+    }
+
+    /** The filler of a tool call (fakeTool.fillerText): only when one is configured. */
+    private filler(language: string): Phrase | undefined {
+        const base = this.cfg.fakeTool.fillerText;
+        if (base === undefined) return undefined;
+        const translated = this.cfg.phrases[language]?.filler;
+        return translated === undefined ? { text: base, language: this.cfg.languages.default } : { text: translated, language };
     }
 
     /**
      * Starts a reply. `fixedText` speaks a text without the LLM (welcome). A
      * speculative reply generates text but speaks nothing until confirmed.
      */
-    private startReply(userText: string | null, fixedText: string | null, speculative = false, welcome = true): Reply {
+    private startReply(userText: string | null, fixedText: string | null, speculative = false, welcome = true, language?: string): Reply {
         const now = this.call.clock.now();
+        const lang = language ?? (fixedText !== null
+            ? (welcome ? this.cfg.languages.default : this.languages.language)
+            : this.speculativeLanguage(userText ?? ''));
         let confirm: () => void = () => undefined;
         const onConfirmed = new Promise<void>((r) => {
             confirm = r;
@@ -734,10 +1134,13 @@ class CascadeCall {
             specTts: false,
             heldAudio: [],
             flushed: false,
-            speech: this.cfg.tts.spokenNumbers ? new SpeakableText() : null,
+            // Numbers in words are Italian: a reply in another language keeps its digits (cascade.tts.spokenNumbers).
+            speech: this.cfg.tts.spokenNumbers && lang === 'it' ? new SpeakableText() : null,
             genChars: 0,
             genTail: 'none',
             chunksOpen: 0,
+            language: lang,
+            voiceSwitch: null,
             metrics: {
                 startedOn: speculative ? 'eager_end' : 'end',
                 eagerEndAt: null,
@@ -825,10 +1228,12 @@ class CascadeCall {
             // Tools run only once the turn is confirmed (an eager end may still be followed by more speech).
             if (!reply.confirmed) await Promise.race([reply.onConfirmed, abortPromise(signal)]);
             if (signal.aborted) return;
-            const filler = this.cfg.fakeTool.fillerText;
-            if (filler !== undefined) this.emitText(reply, `${filler} `);
+            // Inside a reply the voice cannot change: an untranslated filler is left out.
+            const filler = this.filler(reply.language);
+            if (filler !== undefined && filler.language === reply.language) this.emitText(reply, `${filler.text} `);
             let hangup: ChatMessage | null = null;
             for (const call of calls) {
+                this.recordFunctionCall(reply, call);
                 // Ministral 14B sometimes names it "termina_chiamata{}" (7 of 104 end-call calls in the E2 and F2 bench runs):
                 // compare the name without what follows the identifier.
                 if (this.cfg.endCall.enabled && toolName(call.name) === this.cfg.endCall.name) {
@@ -845,8 +1250,9 @@ class CascadeCall {
                 reply.messages.push({ role: 'tool', content: result, toolCallId: call.id, name: call.name });
             }
             if (hangup !== null) {
-                if (reply.agentText.trim() === '') this.emitText(reply, this.cfg.endCall.goodbye);
-                const farewell = isFarewell(reply.userText ?? '', this.cfg.endCall.farewells);
+                // Without a translation (phrases), the Italian goodbye is said with the reply's voice.
+                if (reply.agentText.trim() === '') this.emitText(reply, this.phrase('goodbye', reply.language).text);
+                const farewell = isFarewell(reply.userText ?? '', this.farewells);
                 this.hangupAfterReply(reply, 'agent_hangup', farewell, hangup);
                 break;
             }
@@ -861,25 +1267,67 @@ class CascadeCall {
     }
 
     private buildMessages(reply: Reply): ChatMessage[] {
-        const welcome = this.welcomeSpoken === null ? '' : `\n\nHai già salutato il cliente dicendo: "${this.welcomeSpoken}"`;
         const wallNow = (this.deps.wallClock ?? (() => new Date()))();
-        const date = `\n\nData e ora attuali: ${this.dateFormat.format(wallNow)} (fuso orario ${this.cfg.llm.timeZone}).`;
-        const hours = this.cfg.llm.openingHours;
         const tz = this.cfg.llm.timeZone;
-        const opening = hours === undefined ? '' : ` ${weeklySummary(hours)} ${openingState(hours, wallNow, tz)}\n\n${calendar(hours, wallNow, tz)}`;
-        const endCall = this.cfg.endCall.enabled ? ` ${this.cfg.endCall.prompt.replaceAll('{name}', this.cfg.endCall.name)}` : '';
-        const catalog = catalogText(this.cfg.llm.catalog);
-        const system: ChatMessage = { role: 'system', content: `${this.deps.settings.instructions}${catalog}\n\n${this.cfg.llm.phoneStyle} ${this.cfg.llm.limits}${endCall}${date}${opening}${welcome}` };
+        const hours = this.cfg.llm.openingHours;
+        const end = this.cfg.endCall;
+        const message = this.cfg.takeMessage;
+        const rules = [
+            ...(message.enabled ? [message.prompt.replaceAll('{name}', message.name)] : []),
+            ...(end.enabled ? [endCallPrompt(end.prompt, end.name, this.phrase('thanksReply', reply.language).text)] : []),
+        ];
+        const system: ChatMessage = {
+            role: 'system',
+            content: systemPrompt({
+                instructions: this.deps.settings.instructions,
+                phoneStyle: this.cfg.llm.phoneStyle,
+                limits: this.cfg.llm.limits,
+                now: `${this.dateFormat.format(wallNow)} (fuso orario ${tz})`,
+                opening: hours === undefined ? null : { summary: `${weeklySummary(hours)} ${openingState(hours, wallNow, tz)}`, calendar: calendar(hours, wallNow, tz) },
+                catalog: this.cfg.llm.catalog,
+                rules,
+                welcome: this.welcomeSpoken,
+                language: this.multilingual ? { instruction: this.cfg.languages.instruction, code: reply.language, name: languageName(reply.language) } : null,
+            }),
+        };
         // A speculative reply's user message is not in the history yet.
         const pendingUser: ChatMessage[] = reply.confirmed || reply.userText === null ? [] : [{ role: 'user', content: reply.userText }];
         return [system, ...this.history, ...pendingUser, ...reply.messages];
     }
 
     private async runTool(call: LlmToolCall, signal: AbortSignal): Promise<string> {
+        const message = this.cfg.takeMessage;
+        if (message.enabled && toolName(call.name) === message.name) {
+            const missing = missingMessageFields(call.arguments);
+            return missing.length === 0 ? message.result : JSON.stringify({ esito: 'non registrato', mancano: missing, cosa_fare: 'chiedi al cliente i dati mancanti, poi chiama di nuovo la funzione' });
+        }
         const fake = this.cfg.fakeTool;
         if (call.name !== fake.name) return JSON.stringify({ errore: `funzione sconosciuta: ${call.name}` });
         await sleep(fake.delayMs, signal);
         return fake.result;
+    }
+
+    /** function_call: per argument its length and estimated language, never the text. */
+    private recordFunctionCall(reply: Reply, call: LlmToolCall): void {
+        const languages = [...new Set([...this.cfg.languages.enabled, 'it', 'en'])];
+        const args: FunctionCallEvent['args'] = {};
+        let argsValid = false;
+        try {
+            const parsed: unknown = JSON.parse(call.arguments);
+            if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+                argsValid = true;
+                for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+                    const text = typeof value === 'string' ? value : JSON.stringify(value);
+                    args[key] = { chars: text.length, language: typeof value === 'string' ? estimateLanguage(value, languages).language : null };
+                }
+            }
+        } catch {
+            argsValid = false;
+        }
+        this.call.recorder.record({
+            type: 'function_call', ts: this.call.clock.now(), callId: this.call.callId, turn: reply.turn,
+            name: call.name, argsValid, args, conversationLanguage: this.languages.language,
+        });
     }
 
     private emitText(reply: Reply, text: string): void {
@@ -906,6 +1354,8 @@ class CascadeCall {
      */
     private canSynthesizeEarly(reply: Reply): boolean {
         if (!this.cfg.speculativeTts || !reply.speculative || reply.cancelled) return false;
+        // A reply in another voice waits for the confirmation: the voice changes between replies only.
+        if (this.multilingual && this.voiceFor(reply.language) !== this.ttsVoice) return false;
         if (this.specTtsReply === reply) return true;
         if (this.specTtsReply !== null || reply.held.length > 0 || this.hold !== null) return false;
         const active = this.active;
@@ -959,6 +1409,9 @@ class CascadeCall {
 
     private async speak(reply: Reply, written: string): Promise<void> {
         if (reply.cancelled) return;
+        // Before any await, and only here: a reply's voice is chosen at its first text, so every
+        // generation of the reply (cascade.tts.chunkChars) goes to the same voice and connection.
+        this.ensureVoice(reply);
         // Converted before any await: the pieces must go through in the order they were written.
         const text = reply.speech === null ? written : reply.speech.push(written);
         if (text === '') return;
@@ -1114,6 +1567,7 @@ class CascadeCall {
                     if (reply.metrics.ttsFirstAudioAt === null) {
                         reply.metrics.ttsFirstAudioAt = this.call.clock.now();
                         this.call.audio.unmute();
+                        this.recordVoiceSwitch(reply);
                     }
                     this.output.enqueue(samples);
                 } else if (event.kind === 'done') {
@@ -1180,9 +1634,19 @@ class CascadeCall {
         }
         if (old !== null) void old.close().catch(() => undefined);
         if (this.ending) return;
-        this.ttsReady = this.deps.tts().then(
+        void this.openTts(this.ttsVoice);
+    }
+
+    /**
+     * Opens (or takes from `source`) the connection that replaces the current one. A connection
+     * that opens after a newer replacement, or after the call ended, is closed at once.
+     */
+    private openTts(voice: string, source?: Promise<TtsStream>): Promise<TtsStream | null> {
+        const epoch = ++this.ttsEpoch;
+        this.ttsVoice = voice;
+        const ready = (source ?? this.deps.tts(this.voiceArg(voice))).then(
             (tts) => {
-                if (this.ending) {
+                if (this.ending || epoch !== this.ttsEpoch) {
                     void tts.close().catch(() => undefined);
                     return null;
                 }
@@ -1190,10 +1654,12 @@ class CascadeCall {
                 return tts;
             },
             (err: unknown) => {
-                this.onTtsFailure(err);
+                if (epoch === this.ttsEpoch) this.onTtsFailure(err);
                 return null;
             },
         );
+        this.ttsReady = ready;
+        return ready;
     }
 
     private isReplyAudible(reply: Reply): boolean {
@@ -1331,6 +1797,8 @@ class CascadeCall {
             this.lastActivityAt = now;
             return;
         }
+        // Nobody speaks: a transcription stream in the new language can take the audio now.
+        this.trySwapStt();
         const { idle } = this.cfg;
         const silentMs = now - this.lastActivityAt;
         const farewellSilence = this.cfg.endCall.farewellSilenceMs;
@@ -1345,9 +1813,10 @@ class CascadeCall {
             this.idleAsked = true;
             this.lastActivityAt = now;
             // In the history, so that a "sì" after the question has its context.
-            this.sayNotice(idle.prompt);
+            this.sayNotice(this.phrase('idlePrompt'));
         } else if (this.idleAsked && silentMs >= idle.hangupAfterMs) {
-            const reply = this.startReply(null, idle.goodbye, false, false);
+            const goodbye = this.phrase('idleGoodbye');
+            const reply = this.startReply(null, goodbye.text, false, false, goodbye.language);
             this.hangupAfterReply(reply, 'idle_hangup');
         }
     }
@@ -1503,11 +1972,19 @@ class CascadeCall {
             specTtsDiscarded: m.specTtsDiscarded,
             ttsReopened: m.ttsReopened,
         };
+        if (this.multilingual) {
+            event.language = reply.language;
+            event.replyLanguage = estimateLanguage(reply.agentText, this.cfg.languages.enabled).language;
+            event.voiceSwitched = reply.voiceSwitch !== null;
+        }
         this.call.recorder.record(event);
+        this.recordVoiceSwitch(reply);
     }
 
     private async shutdown(): Promise<void> {
         this.ending = true;
+        this.closeStandby();
+        this.dropSttOpening();
         if (this.settleTimer !== null) clearTimeout(this.settleTimer);
         if (this.idleTimer !== null) clearInterval(this.idleTimer);
         if (this.hangupTimer !== null) clearTimeout(this.hangupTimer);
@@ -1560,6 +2037,11 @@ class CascadeCall {
             ttsReopened: u.ttsReopened,
             ttsAudioMs: round2(ttsAudioMs),
         };
+        if (this.multilingual) {
+            event.voiceSwitches = u.voiceSwitches;
+            event.ttsPreopened = u.ttsPreopened;
+            event.sttReopened = u.sttReopened;
+        }
         if (u.sttAudioSeconds !== null) event.sttUsageAudioSeconds = u.sttAudioSeconds;
         const p = this.deps.pricing;
         if (p !== undefined) {
@@ -1626,16 +2108,24 @@ async function connectWithin<T extends { close(): Promise<void> }>(connect: () =
     }
 }
 
+export { catalogText } from './prompt.ts';
+
 /**
- * cascade.llm.catalog in the system prompt: one line per category, and the rule to name only
- * these brands. Empty when not configured.
+ * take_message arguments that are missing or empty (cascade.takeMessage): nome and messaggio
+ * always; telefono and fascia_oraria when ricontatto is true. A message needs no number. The
+ * model gets them back instead of "registered", so it asks the caller (F2 rule: never a callback
+ * with an empty number or time slot).
  */
-export function catalogText(catalog: CascadeConfig['llm']['catalog']): string {
-    if (catalog === undefined || catalog.length === 0) return '';
-    const lines = catalog.map((c) => `- ${c.category}: ${c.brands.join(', ')}`).join('\n');
-    return `\n\nProdotti e marchi che trattiamo, per categoria:\n${lines}\n`
-        + 'Nomina solo questi marchi e prodotti. Ogni marchio vale solo per la sua categoria: se il cliente chiede un marchio per una categoria in cui non è elencato '
-        + '(per esempio stampanti di un marchio che trattiamo solo per i computer), di\' che per quella categoria non lo trattiamo. '
-        + 'Se il cliente chiede un marchio o un prodotto che non è nell\'elenco, di\' che non lo trattiamo e, se c\'è, proponi quello che trattiamo nella stessa categoria. '
-        + 'Se chiede di un marchio dell\'elenco, parla solo di quello.';
+export function missingMessageFields(argsJson: string): string[] {
+    let args: Record<string, unknown> = {};
+    try {
+        const parsed: unknown = JSON.parse(argsJson);
+        if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) args = parsed as Record<string, unknown>;
+    } catch {
+        // Not JSON: every required field is missing.
+    }
+    const filled = (key: string): boolean => typeof args[key] === 'string' && (args[key] as string).trim() !== '';
+    const callback = args['ricontatto'] === true || args['ricontatto'] === 'true';
+    const required = ['nome', 'messaggio', ...(callback ? ['telefono', 'fascia_oraria'] : [])];
+    return required.filter((key) => !filled(key));
 }

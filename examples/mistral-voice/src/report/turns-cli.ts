@@ -4,15 +4,16 @@ import { parseArgs } from 'node:util';
 import { errorMessage } from '../errors.ts';
 import type { MetricEvent, RunMarkerEvent } from '../metrics/events.ts';
 import { parseJsonl, runWindows } from './aggregate.ts';
-import { renderTurnSplit, selectCalls, splitTurns } from './turn-split.ts';
+import { renderLanguageTurns, renderTurnSplit, selectCalls, splitTurns } from './turn-split.ts';
 
-const USAGE = 'Usage: yarn analyze-turns [--in ./results] [--call <prefix>[,<prefix>...]] [--run <runId>[,...]] [--each] [--turns]';
+const USAGE = 'Usage: yarn analyze-turns [--in ./results] [--call <prefix>[,<prefix>...]] [--run <runId>[,...]] [--each] [--turns] [--languages]';
 
 /**
  * Splits the agent-side latency of cascade turns into pipeline stages (VAD -> eager end ->
  * turn end -> first model word -> first audio -> first frame to 3CX). Calls are chosen by
  * callId prefix (`agent-1163`) or by load-test run (the bot's run markers, same directory).
- * --each also prints one table per call; --turns one row per turn. Prints Markdown.
+ * --each also prints one table per call; --turns one row per turn; --languages one row per turn
+ * with language and voice changes (phase 0c). Prints Markdown.
  */
 function main(): void {
     const { values } = parseArgs({
@@ -22,6 +23,7 @@ function main(): void {
             run: { type: 'string' },
             each: { type: 'boolean' },
             turns: { type: 'boolean' },
+            languages: { type: 'boolean' },
             help: { type: 'boolean' },
         },
     });
@@ -57,7 +59,9 @@ function main(): void {
             console.log(`## ${g.title}\n\nNessun cascade_turn.\n`);
             continue;
         }
-        console.log(renderTurnSplit(splitTurns(events, g.ids), g.title, values.turns === true));
+        const split = splitTurns(events, g.ids);
+        console.log(renderTurnSplit(split, g.title, values.turns === true));
+        if (values.languages === true) console.log(renderLanguageTurns(split, g.title));
         if (values.each && g.ids.length > 1) {
             for (const id of g.ids) console.log(renderTurnSplit(splitTurns(events, [id]), `\`${id}\``, false));
         }

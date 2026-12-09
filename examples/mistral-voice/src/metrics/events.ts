@@ -245,6 +245,101 @@ export interface CascadeTurnEvent {
     specTtsDiscarded?: number;
     /** Speech connections reopened in this caller turn because a generation was discarded. */
     ttsReopened?: number;
+    /** Conversation language the reply was asked in (only with more than one language, phase 0c). */
+    language?: string;
+    /** Language estimated locally on the reply text (null: undecided), to check voice and text agree. */
+    replyLanguage?: string | null;
+    /** The voice changed for this reply (see voice_switch). */
+    voiceSwitched?: boolean;
+}
+
+/**
+ * Cascade engine with more than one language (phase 0c): language estimated locally on a
+ * confirmed caller turn, from its function words. Counts only, never the text.
+ */
+export interface LanguageDetectedEvent {
+    type: 'language_detected';
+    ts: number;
+    callId: string;
+    /** Caller turn number (the reply's turn). */
+    turn: number;
+    sinceCallStartMs: number;
+    /** Estimated language of the turn; null when no function word decides ("ok", a name). */
+    language: string | null;
+    words: number;
+    /** Function words of `language` minus those of the runner-up. */
+    margin: number;
+    /** Conversation language after the turn. */
+    conversationLanguage: string;
+    /** A language one turn from a switch, if any. */
+    candidate: string | null;
+}
+
+/** The conversation language changed (phase 0c). */
+export interface LanguageSwitchEvent {
+    type: 'language_switch';
+    ts: number;
+    callId: string;
+    turn: number;
+    sinceCallStartMs: number;
+    from: string;
+    to: string;
+    /** long_turn: one turn long enough; consecutive: several turns in a row. */
+    reason: 'long_turn' | 'consecutive';
+}
+
+/**
+ * The speech connection was replaced by one with another voice, for a reply in another
+ * language (phase 0c). Written when the reply's first audio arrives (or when it ends without).
+ */
+export interface VoiceSwitchEvent {
+    type: 'voice_switch';
+    ts: number;
+    callId: string;
+    /** Caller turn of the reply; 0 for a fixed phrase (idle question, goodbye). */
+    turn: number;
+    fromLanguage: string;
+    toLanguage: string;
+    /** The connection had been opened in advance (cascade.languages.preopenVoice). */
+    preopened: boolean;
+    /** Time to open the new connection. */
+    connectMs: number | null;
+    /** How long the reply waited for the connection before sending its first text (0 = it was ready). */
+    waitMs: number | null;
+    /** Turn confirmed -> first audio of the reply (null for a fixed phrase or without audio). */
+    confirmToFirstAudioMs: number | null;
+    /** First text sent -> first audio, on the new connection. */
+    ttsFirstAudioMs: number | null;
+}
+
+/** The transcription stream was replaced by one in the conversation language (cascade.languages.reopenStt). */
+export interface SttSwitchEvent {
+    type: 'stt_switch';
+    ts: number;
+    callId: string;
+    /** Caller turn that switched the language. */
+    turn: number;
+    from: string;
+    to: string;
+    /** Time to open the new stream. */
+    connectMs: number;
+    /** Ready -> audio moved to it (waits while the caller is speaking). */
+    waitMs: number;
+}
+
+/** A function called by the model (cascade engine): argument sizes and languages, never their text. */
+export interface FunctionCallEvent {
+    type: 'function_call';
+    ts: number;
+    callId: string;
+    turn: number;
+    name: string;
+    /** The arguments parsed as a JSON object. */
+    argsValid: boolean;
+    /** Per argument: characters and language estimated locally (null: undecided, e.g. a number). */
+    args: Record<string, { chars: number; language: string | null }>;
+    /** Conversation language when the function was called. */
+    conversationLanguage: string;
 }
 
 /**
@@ -359,6 +454,12 @@ export interface CallUsageEvent {
     ttsAudioMs: number;
     /** Only when `pricing` is configured; currency of the configured prices. */
     estimatedCost?: number;
+    /** Voice changes (phase 0c, only with more than one language). */
+    voiceSwitches?: number;
+    /** Speech connections opened in advance for a voice change (used or not). */
+    ttsPreopened?: number;
+    /** Transcription streams reopened in another language (cascade.languages.reopenStt). */
+    sttReopened?: number;
 }
 
 export interface AvailabilityProbeEvent {
@@ -406,7 +507,7 @@ export interface CascadeProbeEvent {
 export interface PreflightCheckEvent {
     type: 'preflight_check';
     ts: number;
-    check: 'stt' | 'tts' | 'tts_wav' | 'llm' | 'llm_tool';
+    check: 'stt' | 'tts' | 'tts_wav' | 'tts_switch' | 'llm' | 'llm_tool';
     server: string;
     /** Which key was used: the user's own, or a service-account key. */
     key: 'user' | 'service_account';
@@ -500,6 +601,11 @@ export type MetricEvent =
     | CascadeBargeInEvent
     | CascadeEndCallEvent
     | SttRecoveryEvent
+    | LanguageDetectedEvent
+    | LanguageSwitchEvent
+    | VoiceSwitchEvent
+    | SttSwitchEvent
+    | FunctionCallEvent
     | SttTraceEvent
     | CallUsageEvent
     | TtsUsageEvent

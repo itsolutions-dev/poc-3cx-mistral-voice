@@ -1,4 +1,5 @@
 import { createMistralClient, settingsFromConfig } from '../bridge/mistral-session.ts';
+import { sttLanguage } from '../config.ts';
 import type { PocConfig } from '../config.ts';
 import { CascadeEngine } from './cascade/cascade-engine.ts';
 import { MistralLlmClient, cascadeModels, createSttConnector, createTtsConnector } from './cascade/mistral-adapters.ts';
@@ -21,9 +22,11 @@ export function createEngine(config: PocConfig, apiKey: string): VoiceEngine {
     const models = cascadeModels(config);
     const { cascade } = config;
     return new CascadeEngine({
-        stt: createSttConnector(apiKey, server, models.stt, cascade.stt, config.mistral.stt.language),
+        stt: createSttConnector(apiKey, server, models.stt, cascade.stt, sttLanguage(config.mistral.stt.language)),
         tts: createTtsConnector(apiKey, server, models.tts, config.mistral.tts.voiceId, cascade.tts),
         llm: new MistralLlmClient(mistral, { model: models.llm, temperature: cascade.llm.temperature, maxTokens: cascade.llm.maxTokens }),
+        defaultVoiceId: config.mistral.tts.voiceId,
+        sttLanguage: sttLanguage(config.mistral.stt.language),
         settings: {
             instructions: config.mistral.instructions,
             welcomeMessage: config.mistral.welcomeMessage,
