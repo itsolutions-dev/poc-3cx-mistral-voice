@@ -22,7 +22,8 @@
     "analyze-recording": "tsx src/recording/cli.ts",
     "replay-turns": "tsx src/replay/cli.ts",
     "llm-bench": "tsx src/llmbench/cli.ts",
-    "preflight": "tsx src/preflight/cli.ts"
+    "preflight": "tsx src/preflight/cli.ts",
+    "xapi-check": "tsx src/xapi/cli.ts"
   },
   "dependencies": {
     "@3cx/call-control-sdk": "^0.1.10",

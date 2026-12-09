@@ -19,7 +19,9 @@ export type PocErrorCode =
     /** Load test: a prompt was not handed to the PBX in time (the 3CX send stream is gone). */
     | 'play_timeout'
     /** Load test: the run went past its duration plus the fixed margin. */
-    | 'run_timeout';
+    | 'run_timeout'
+    /** XAPI check: token or GET request to the PBX configuration API failed. */
+    | 'xapi_error';
 
 export class PocError extends Error {
     readonly code: PocErrorCode;
