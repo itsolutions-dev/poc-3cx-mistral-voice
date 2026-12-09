@@ -194,7 +194,7 @@ Stessa analisi delle registrazioni del mattino (`yarn analyze-recording --channe
 | | Mattino, A (4 telefonate) | Mattino, B (4) | Verifica 1–3 | Verifica 4 |
 | --- | --- | --- | --- | --- |
 | Pausa sentita p50 / p95 | 2220 / 3140 ms | 2280 / 3300 ms | 2360 / 3380 ms | 2740 / 4660 ms |
-| Pause oltre 3 s | 4 su 63 | 4 su 53 | 4 su 47 | 9 su 18 in totale con la 4 |
+| Pause oltre 3 s | 4 su 63 | 4 su 53 | 4 su 47 | 5 su 18 |
 | Risposta più lunga dell'agente | fino a ~85 s | fino a ~53 s | 10,8–15,9 s | 8,7 s |
 | Pause dentro una risposta, p95 / massimo | 1600 / 10300 ms | — | 1080 / 1160 ms | 720 / 720 ms |
 | Agente che parte sopra il chiamante | 0 | 0 | 0 | 0 |
