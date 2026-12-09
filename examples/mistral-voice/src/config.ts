@@ -35,7 +35,7 @@ function validTimeZone(timeZone: string): boolean {
 }
 
 /** cascade.endCall.prompt default; `{name}` is the function name. */
-export const END_CALL_PROMPT = 'Quando il cliente saluta o dice di aver finito, rispondi con un breve saluto e nella stessa risposta chiama la funzione {name}.';
+export const END_CALL_PROMPT = 'Quando il cliente ti saluta per chiudere la telefonata (per esempio «arrivederci», «buona giornata», «a posto così»), rispondi con un breve saluto e nella stessa risposta chiama la funzione {name}. Un semplice «grazie» non chiude la telefonata.';
 
 const openingHoursSchema = z.object({
     weekly: z.object(Object.fromEntries(WEEKDAYS.map((d) => [d, z.array(z.string()).optional()])) as Record<Weekday, z.ZodOptional<z.ZodArray<z.ZodString>>>),
