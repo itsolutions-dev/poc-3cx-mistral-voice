@@ -28,3 +28,8 @@ export function firstSentenceLength(text: string): number {
     const m = /[.!?…](?=\s|$)/u.exec(trimmed);
     return m === null ? trimmed.trimEnd().length : m.index + 1;
 }
+
+/** A function name as the model wrote it, up to the first character a name cannot have. */
+export function toolName(raw: string): string {
+    return /^[a-zA-Z0-9_-]*/.exec(raw.trim())?.[0] ?? '';
+}

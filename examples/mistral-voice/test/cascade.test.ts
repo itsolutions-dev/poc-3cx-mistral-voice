@@ -640,6 +640,14 @@ describe('CascadeEngine', () => {
         await t.done;
     });
 
+    it('hangs up also when the model writes the end-call name with trailing characters', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Buona giornata a lei.' }, { kind: 'tool_calls', calls: [{ id: 'e1', name: 'termina_chiamata{}', arguments: '{}' }] }]]);
+        const t = setup({ llm });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'A posto così.' }, { kind: 'turn_end', reason: 'threshold' });
+        expect(await t.done).toBe('agent_hangup');
+        expect(llm.requests).toHaveLength(1);
+    });
+
     it('hangs up after the goodbye when the model calls the end-call function', async () => {
         const llm = new FakeLlm([[{ kind: 'text', text: 'Grazie a lei, arrivederci.' }, { kind: 'tool_calls', calls: [{ id: 'e1', name: 'termina_chiamata', arguments: '{}' }] }]]);
         const t = setup({ llm });

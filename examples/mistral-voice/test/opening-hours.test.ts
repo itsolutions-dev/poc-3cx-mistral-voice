@@ -16,8 +16,8 @@ const at = (local: string): Date => new Date(`${local}:00+01:00`);
 
 describe('opening state', () => {
     it('open: says until when, and the reopening after the pause', () => {
-        expect(openingState(hours, at('2026-12-04T10:30'), TZ)).toBe('Orari di oggi: dalle 9:00 alle 13:00 e dalle 14:30 alle 18:00. Adesso la filiale è aperta, fino alle 13:00, poi riapre alle 14:30.');
-        expect(openingState(hours, at('2026-12-04T17:59'), TZ)).toBe('Orari di oggi: dalle 9:00 alle 13:00 e dalle 14:30 alle 18:00. Adesso la filiale è aperta, fino alle 18:00.');
+        expect(openingState(hours, at('2026-12-04T10:30'), TZ)).toBe('Orari di oggi: dalle 9:00 alle 13:00 e dalle 14:30 alle 18:00, chiusa dalle 13:00 alle 14:30. Adesso la filiale è aperta, fino alle 13:00, poi riapre alle 14:30.');
+        expect(openingState(hours, at('2026-12-04T17:59'), TZ)).toBe('Orari di oggi: dalle 9:00 alle 13:00 e dalle 14:30 alle 18:00, chiusa dalle 13:00 alle 14:30. Adesso la filiale è aperta, fino alle 18:00.');
     });
 
     it('lunch pause and before opening', () => {

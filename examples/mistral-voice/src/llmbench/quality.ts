@@ -1,4 +1,4 @@
-import { firstSentenceLength } from '../engine/cascade/text.ts';
+import { firstSentenceLength, toolName } from '../engine/cascade/text.ts';
 import type { LlmToolCall } from '../engine/cascade/ports.ts';
 import { openingState } from '../engine/cascade/opening-hours.ts';
 import { BRANCH_HOURS, branchText, formatNow, DEFAULT_AT } from './scenarios.ts';
@@ -80,12 +80,12 @@ function checkOne(s: Scenario, e: Expectation, text: string, calls: readonly Llm
     const said = text.trim();
     // Function
     let tool: boolean;
-    const end = calls.filter((c) => c.name !== e.tool);
+    const end = calls.filter((c) => toolName(c.name) !== e.tool);
     if (e.tool === null) {
         tool = calls.length === 0;
         if (!tool) notes.push(`funzione non attesa: ${calls.map((c) => c.name).join(', ')}`);
     } else {
-        const call = calls.find((c) => c.name === e.tool);
+        const call = calls.find((c) => toolName(c.name) === e.tool);
         if (call === undefined) {
             tool = false;
             notes.push(`attesa ${e.tool}, ${calls.length === 0 ? 'nessuna funzione' : `chiamata ${calls.map((c) => c.name).join(', ')}`}`);

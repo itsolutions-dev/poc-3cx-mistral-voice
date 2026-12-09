@@ -7,7 +7,7 @@ import { callerHangup, recordCallError, round2 } from '../voice-engine.ts';
 import type { EngineCall, VoiceEngine } from '../voice-engine.ts';
 import { SpeechOutput } from './speech-output.ts';
 import { openingState } from './opening-hours.ts';
-import { countWords, firstSentenceLength, sameWords } from './text.ts';
+import { countWords, firstSentenceLength, sameWords, toolName } from './text.ts';
 import type { ChatMessage, LlmClient, LlmToolCall, SttConnector, SttStream, ToolSpec, TtsConnector, TtsEvent, TtsStream } from './ports.ts';
 
 export interface CascadeSettings {
@@ -599,7 +599,9 @@ class CascadeCall {
             if (filler !== undefined) this.emitText(reply, `${filler} `);
             let hangup = false;
             for (const call of calls) {
-                if (this.cfg.endCall.enabled && call.name === this.cfg.endCall.name) {
+                // Ministral 14B sometimes names it "termina_chiamata{}" (3 of 76 end-call calls in E2 and F2):
+                // compare the name without what follows the identifier.
+                if (this.cfg.endCall.enabled && toolName(call.name) === this.cfg.endCall.name) {
                     // No further round: the model would only say goodbye again.
                     hangup = true;
                     reply.messages.push({ role: 'tool', content: '{"esito":"chiamata chiusa"}', toolCallId: call.id, name: call.name });

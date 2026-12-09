@@ -69,7 +69,12 @@ function rangesOf(hours: OpeningHours, day: LocalDay): Range[] {
     return (hours.weekly[day.weekday] ?? []).map(parseRange).sort((a, b) => a.from - b.from);
 }
 
-const describeRanges = (ranges: readonly Range[]): string => ranges.map((r) => `dalle ${clock(r.from)} alle ${clock(r.to)}`).join(' e ');
+/** «dalle 9:00 alle 13:00 e dalle 14:30 alle 18:00, chiusa dalle 13:00 alle 14:30»: the pause said explicitly. */
+function describeRanges(ranges: readonly Range[]): string {
+    const open = ranges.map((r) => `dalle ${clock(r.from)} alle ${clock(r.to)}`).join(' e ');
+    const gaps = ranges.slice(1).map((r, i) => `dalle ${clock(ranges[i]?.to ?? 0)} alle ${clock(r.from)}`);
+    return gaps.length === 0 ? open : `${open}, chiusa ${gaps.join(' e ')}`;
+}
 
 /** Checks every range once, so a bad configuration fails at start-up and not during a call. */
 export function validateOpeningHours(hours: OpeningHours): void {
