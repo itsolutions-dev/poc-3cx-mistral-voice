@@ -1,6 +1,7 @@
 import { firstSentenceLength } from '../engine/cascade/text.ts';
 import type { LlmToolCall } from '../engine/cascade/ports.ts';
-import { branchText, formatNow, DEFAULT_AT } from './scenarios.ts';
+import { openingState } from '../engine/cascade/opening-hours.ts';
+import { BRANCH_HOURS, branchText, formatNow, DEFAULT_AT } from './scenarios.ts';
 import type { ArgCheck, Expectation, Scenario } from './scenarios.ts';
 
 /**
@@ -98,7 +99,9 @@ function checkOne(s: Scenario, e: Expectation, text: string, calls: readonly Llm
         }
     }
     // Nothing invented: every number said is in the facts (branch, conversation, date).
-    const facts = [branchText(), ...s.turns, formatNow(new Date(s.at ?? DEFAULT_AT))].join('\n');
+    // The opening state is derived from the branch hours: true for every prompt variant.
+    const now = new Date(s.at ?? DEFAULT_AT);
+    const facts = [branchText(), ...s.turns, formatNow(now), openingState(BRANCH_HOURS, now, 'Europe/Rome')].join('\n');
     const known = new Set(numbersIn(facts));
     const invented = numbersIn(said).filter((n) => !known.has(n) && !known.has(n.replace(/^0+(?=\d)/, '')));
     const t = fold(said);

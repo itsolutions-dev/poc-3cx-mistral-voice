@@ -33,6 +33,17 @@ describe('scenarios', () => {
         const msgs = buildMessages(scenario('pausa-pranzo'), 'full');
         expect(msgs.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'user']);
     });
+
+    it('f2 variant: the agent end-call rule, the opening state and the required callback fields', () => {
+        const f2 = systemPrompt('f2', new Date('2026-12-05T12:15:00Z'));
+        expect(f2).toContain('nella stessa risposta chiama la funzione termina_chiamata.');
+        expect(f2).toContain('Adesso la filiale è chiusa: oggi ha chiuso alle 12:30. Riapre lunedì 7 dicembre alle 9:00.');
+        expect(f2).toContain('tutti e tre obbligatori');
+        expect(f2).toContain('Non chiamare mai una funzione con campi vuoti');
+        expect(systemPrompt('full', new Date('2026-12-05T12:15:00Z'))).not.toContain('Adesso la filiale');
+        // The reopening day said by the model is a fact, not an invented number.
+        expect(checkAnswer(scenario('aperto-adesso'), 'No, oggi abbiamo chiuso alle 12:30. Riapriamo lunedì 7 dicembre alle 9.', []).noInvented).toBe(true);
+    });
 });
 
 describe('quality checks', () => {

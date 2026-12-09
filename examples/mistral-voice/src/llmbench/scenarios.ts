@@ -1,3 +1,6 @@
+import { END_CALL_PROMPT } from '../config.ts';
+import { openingState } from '../engine/cascade/opening-hours.ts';
+import type { OpeningHours } from '../engine/cascade/opening-hours.ts';
 import type { ChatMessage, ToolSpec } from '../engine/cascade/ports.ts';
 
 /**
@@ -23,6 +26,15 @@ export const BRANCH = {
         { name: 'Laura Rossi', role: 'amministrazione' },
         { name: 'Giulia Verdi', role: 'assistenza tecnica' },
     ],
+};
+
+/** BRANCH.hours and BRANCH.closures as cascade.llm.openingHours (prompt variant f2). */
+export const BRANCH_HOURS: OpeningHours = {
+    weekly: {
+        mon: ['09:00-13:00', '14:30-18:00'], tue: ['09:00-13:00', '14:30-18:00'], wed: ['09:00-13:00', '14:30-18:00'],
+        thu: ['09:00-13:00', '14:30-18:00'], fri: ['09:00-13:00', '14:30-18:00'], sat: ['09:00-12:30'],
+    },
+    closedDates: ['2026-12-25', '2026-12-26', '2027-01-01'],
 };
 
 /** The branch facts as written in the prompt: the reference of the "nothing invented" check. */
@@ -61,6 +73,24 @@ Funzioni:
 - capture_request: per ogni altra richiesta da registrare (preventivi, segnalazioni, richieste di ricontatto). Se il cliente vuole essere ricontattato servono anche il numero e la fascia oraria: chiedi quello che manca prima di chiamarla.
 - ${END_CALL}: quando il cliente saluta e la conversazione è finita.`;
 
+/**
+ * F2: the full instructions with the user's decisions of 2026-12-05 (callback time slot
+ * required) and no function called with empty fields (E2: 14B registered the price question
+ * with an empty number). The engine adds the end-call rule and the opening state.
+ */
+const F2_INSTRUCTIONS = `Sei l'assistente telefonico della filiale DBE di Cremona. Rispondi in italiano, in modo cordiale e conciso.
+Usa solo le informazioni della filiale qui sotto. Se il cliente chiede qualcosa che non c'è, digli che non hai questa informazione e proponi di registrare una richiesta di ricontatto: non inventare orari, prezzi, nomi, numeri, indirizzi o tempi.
+
+Informazioni della filiale:
+${branchText()}
+
+Funzioni:
+- transfer_to_destination: quando il cliente chiede di parlare con un reparto, o accetta di essere passato a un reparto.
+- take_message: quando il cliente vuole lasciare un messaggio a una delle persone elencate. Servono il nome del cliente, il destinatario e il messaggio: chiedi quello che manca prima di chiamarla.
+- capture_request: per ogni altra richiesta da registrare (preventivi, segnalazioni, richieste di ricontatto). Se il cliente vuole essere ricontattato servono il suo nome, il numero e la fascia oraria, tutti e tre obbligatori: chiedi quello che manca prima di chiamarla.
+- ${END_CALL}: quando il cliente saluta e la conversazione è finita.
+Non chiamare mai una funzione con campi vuoti o inventati: se un dato manca, chiedilo al cliente.`;
+
 const SHORT_INSTRUCTIONS = `Assistente telefonico della filiale DBE di Cremona. Rispondi in italiano, cordiale e conciso.
 Usa solo i dati qui sotto; se manca un'informazione dillo e proponi un ricontatto. Non inventare orari, prezzi, nomi, numeri, indirizzi o tempi.
 
@@ -72,7 +102,8 @@ const FULL_LIMITS = 'Sei l\'unico assistente virtuale di questa chiamata e la tu
 const SHORT_STYLE = 'Sei al telefono: frasi brevi, testo semplice, niente elenchi, markdown, emoji o abbreviazioni. Rispondi solo alla domanda e fermati: non offrire altro aiuto, salvo una volta quando il cliente ringrazia o ha finito.';
 const SHORT_LIMITS = 'Sei l\'unico assistente, voce fissa. Trasferisci solo ai reparti elencati; non fare cose senza una funzione.';
 
-export type PromptVariant = 'full' | 'short';
+export const PROMPT_VARIANTS = ['full', 'short', 'f2'] as const;
+export type PromptVariant = (typeof PROMPT_VARIANTS)[number];
 
 const dateFormat = new Intl.DateTimeFormat('it-IT', { timeZone: 'Europe/Rome', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 
@@ -80,10 +111,18 @@ export function formatNow(date: Date): string {
     return dateFormat.format(date);
 }
 
-/** Same layout as cascade-engine buildMessages: instructions, phone style + limits, date, welcome. */
+/**
+ * Same layout as cascade-engine buildMessages: instructions, phone style + limits (+ end-call
+ * rule), date (+ opening state), welcome. full and short are the agent of phase 0b; f2 has the
+ * end-call rule and the opening state of the F2 engine.
+ */
 export function systemPrompt(variant: PromptVariant, now: Date): string {
     const date = `\n\nData e ora attuali: ${formatNow(now)} (fuso orario Europe/Rome).`;
     const welcome = `\n\nHai già salutato il cliente dicendo: "${WELCOME}"`;
+    if (variant === 'f2') {
+        const endCall = END_CALL_PROMPT.replaceAll('{name}', END_CALL);
+        return `${F2_INSTRUCTIONS}\n\n${PHONE_STYLE} ${FULL_LIMITS} ${endCall}${date} ${openingState(BRANCH_HOURS, now, 'Europe/Rome')}${welcome}`;
+    }
     return variant === 'full'
         ? `${FULL_INSTRUCTIONS}\n\n${PHONE_STYLE} ${FULL_LIMITS}${date}${welcome}`
         : `${SHORT_INSTRUCTIONS}\n\n${SHORT_STYLE} ${SHORT_LIMITS}${date}${welcome}`;

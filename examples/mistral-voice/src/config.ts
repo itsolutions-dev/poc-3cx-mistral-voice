@@ -34,6 +34,9 @@ function validTimeZone(timeZone: string): boolean {
     }
 }
 
+/** cascade.endCall.prompt default; `{name}` is the function name. */
+export const END_CALL_PROMPT = 'Quando il cliente saluta o dice di aver finito, rispondi con un breve saluto e nella stessa risposta chiama la funzione {name}.';
+
 const openingHoursSchema = z.object({
     weekly: z.object(Object.fromEntries(WEEKDAYS.map((d) => [d, z.array(z.string()).optional()])) as Record<Weekday, z.ZodOptional<z.ZodArray<z.ZodString>>>),
     closedDates: z.array(z.string()).optional(),
@@ -150,7 +153,7 @@ const cascadeSchema = z.object({
          * open) despite its description; the user's decision (2026-12-05) is a spoken goodbye
          * and the function in the same answer.
          */
-        prompt: z.string().min(1).default('Quando il cliente saluta o dice di aver finito, rispondi con un breve saluto e nella stessa risposta chiama la funzione {name}.'),
+        prompt: z.string().min(1).default(END_CALL_PROMPT),
         /** Spoken when the model hangs up without saying anything. */
         goodbye: z.string().min(1).default('Arrivederci.'),
         /** After the last word, so the end of the goodbye is played by 3CX before the drop. */

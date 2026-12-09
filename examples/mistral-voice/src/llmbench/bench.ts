@@ -6,6 +6,7 @@ import { firstSentenceLength } from '../engine/cascade/text.ts';
 import { errorMessage } from '../errors.ts';
 import { percentile } from '../metrics/stats.ts';
 import type { QualityResult } from './quality.ts';
+import type { PromptVariant } from './scenarios.ts';
 
 /**
  * One streamed chat request as the agent makes it (temperature 0.3, max 300 tokens, tools,
@@ -98,7 +99,7 @@ export interface BenchRecord extends Timed {
     ts: number;
     band: string;
     model: string;
-    prompt: 'full' | 'short';
+    prompt: PromptVariant;
     scenario: string;
     topic: string;
     rep: number;

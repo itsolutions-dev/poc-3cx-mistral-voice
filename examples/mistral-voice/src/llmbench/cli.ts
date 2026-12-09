@@ -9,9 +9,10 @@ import { PRICES, bandOf, renderBench, summarizeBench, timedStream } from './benc
 import type { BenchRecord } from './bench.ts';
 import { checkAnswer } from './quality.ts';
 import { SCENARIOS, TOOLS, buildMessages } from './scenarios.ts';
+import { PROMPT_VARIANTS } from './scenarios.ts';
 import type { PromptVariant } from './scenarios.ts';
 
-const USAGE = `Usage: yarn llm-bench [--models a,b,c] [--reps 5] [--prompt full|short] [--scenarios id,...] [--at HH:MM] [--dry-run]
+const USAGE = `Usage: yarn llm-bench [--models a,b,c] [--reps 5] [--prompt full|short|f2[,...]] [--scenarios id,...] [--at HH:MM] [--dry-run]
        yarn llm-bench --list-models
        yarn llm-bench --report [results/llmbench-....jsonl ...]
        yarn llm-bench --blind 10 [--seed 1] [--band 16-20] [files ...]
@@ -153,14 +154,16 @@ async function main(): Promise<void> {
     const list = (v: string | undefined): string[] => (v ?? '').split(',').map((s) => s.trim()).filter((s) => s !== '');
     const models = values.models === undefined ? DEFAULT_MODELS : list(values.models);
     const reps = intOption(values.reps, 'reps', 5);
-    const prompt = oneOf<PromptVariant>(values.prompt, 'prompt', ['full', 'short'], 'full');
+    // Several variants run interleaved (same scenario, same model, one after the other): same network conditions.
+    const prompts = (values.prompt === undefined ? ['full'] : list(values.prompt)).map((p) => oneOf<PromptVariant>(p, 'prompt', [...PROMPT_VARIANTS], 'full'));
     const wanted = list(values.scenarios);
     const scenarios = wanted.length === 0 ? SCENARIOS : SCENARIOS.filter((s) => wanted.includes(s.id));
-    const requests = models.length * scenarios.length * reps;
+    const requests = models.length * prompts.length * scenarios.length * reps;
     // ~3.2 characters per token for Italian prompts (measured on the first run).
-    const inTok = scenarios.reduce((s, x) => s + buildMessages(x, prompt).reduce((a, m) => a + m.content.length, 0) / 3.2 + 450, 0) / scenarios.length;
-    const cost = models.reduce((s, m) => s + scenarios.length * reps * (inTok * (PRICES[m]?.input ?? 0.2) + 80 * (PRICES[m]?.output ?? 0.6)) / 1e6, 0);
-    console.log(`${requests} richieste (${models.join(', ')}; ${scenarios.length} scenari × ${reps}), prompt ${prompt}, ~${Math.round(inTok)} token in ingresso: costo stimato ~$${cost.toFixed(2)}.`);
+    const inTok = prompts.reduce((t, p) => t + scenarios.reduce((s, x) => s + buildMessages(x, p).reduce((a, m) => a + m.content.length, 0) / 3.2 + 450, 0) / scenarios.length, 0) / prompts.length;
+    // Upper bound: cached input tokens (~90% of the prompt, cheaper) are priced as uncached.
+    const cost = models.reduce((s, m) => s + prompts.length * scenarios.length * reps * (inTok * (PRICES[m]?.input ?? 0.2) + 80 * (PRICES[m]?.output ?? 0.6)) / 1e6, 0);
+    console.log(`${requests} richieste (${models.join(', ')}; ${scenarios.length} scenari × ${reps}), prompt ${prompts.join(', ')}, ~${Math.round(inTok)} token in ingresso: costo massimo ~$${cost.toFixed(2)} (senza lo sconto della cache).`);
     if (values['dry-run']) return;
     if (values.at !== undefined) {
         console.log(`attesa fino alle ${values.at} (ora italiana)`);
@@ -175,12 +178,14 @@ async function main(): Promise<void> {
     for (let rep = 1; rep <= reps; rep++) {
         for (const s of scenarios) {
             for (const model of models) {
-                const t = await timedStream(mistral, model, buildMessages(s, prompt), TOOLS, llm);
-                const rec: BenchRecord = { type: 'llm_bench', ts: Date.now(), band: values.band ?? bandOf(new Date()), model, prompt, scenario: s.id, topic: s.topic, rep, ...t, quality: checkAnswer(s, t.text, t.calls) };
-                records.push(rec);
-                appendFileSync(out, `${JSON.stringify(rec)}\n`, 'utf-8');
-                i++;
-                if (i % 30 === 0) console.log(`${i}/${requests}`);
+                for (const prompt of prompts) {
+                    const t = await timedStream(mistral, model, buildMessages(s, prompt), TOOLS, llm);
+                    const rec: BenchRecord = { type: 'llm_bench', ts: Date.now(), band: values.band ?? bandOf(new Date()), model, prompt, scenario: s.id, topic: s.topic, rep, ...t, quality: checkAnswer(s, t.text, t.calls) };
+                    records.push(rec);
+                    appendFileSync(out, `${JSON.stringify(rec)}\n`, 'utf-8');
+                    i++;
+                    if (i % 30 === 0) console.log(`${i}/${requests}`);
+                }
             }
         }
     }
