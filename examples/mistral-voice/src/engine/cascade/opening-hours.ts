@@ -8,11 +8,26 @@
 export const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
 export type Weekday = (typeof WEEKDAYS)[number];
 
+export interface Closure {
+    /** "YYYY-MM-DD", or "MM-DD" for every year (a patron saint, a yearly closing day). */
+    from: string;
+    /** Last closed day, same form as `from` (a range: summer holidays); omitted = one day. */
+    to?: string | undefined;
+    /** Said to the caller: «per ferie», «per la festa del patrono». */
+    reason?: string | undefined;
+}
+
 export interface OpeningHours {
     /** Opening ranges per weekday, "HH:MM-HH:MM", in order; a missing day is closed. */
     weekly: Partial<Record<Weekday, string[] | undefined>>;
     /** Extra closed days (holidays, closures), "YYYY-MM-DD" in the branch's time zone. */
     closedDates?: string[] | undefined;
+    /** it: closed on the Italian national holidays (feste comandate), Easter Monday included. */
+    holidays?: 'it' | 'none' | undefined;
+    /** Closures decided by the business, with a reason. */
+    closures?: Closure[] | undefined;
+    /** Feminine singular noun used in the sentences: «la filiale» (default), «la sede». */
+    subject?: string | undefined;
 }
 
 interface Range {
@@ -64,8 +79,67 @@ function dayAt(y: number, month: number, d: number, offset: number): LocalDay {
     return { date, weekday, day: t.getUTCDate(), month: t.getUTCMonth() + 1 };
 }
 
+/** Easter Sunday of `year` (Gregorian calendar, anonymous algorithm): [month, day]. */
+export function easter(year: number): [number, number] {
+    const a = year % 19;
+    const b = Math.floor(year / 100);
+    const c = year % 100;
+    const d = Math.floor(b / 4);
+    const e = b % 4;
+    const f = Math.floor((b + 8) / 25);
+    const g = Math.floor((b - f + 1) / 3);
+    const h = (19 * a + b - d - g + 15) % 30;
+    const i = Math.floor(c / 4);
+    const k = c % 4;
+    const l = (32 + 2 * e + 2 * i - h - k) % 7;
+    const m = Math.floor((a + 11 * h + 22 * l) / 451);
+    const month = Math.floor((h + l - 7 * m + 114) / 31);
+    const day = ((h + l - 7 * m + 114) % 31) + 1;
+    return [month, day];
+}
+
+/**
+ * Italian national holidays of `year`, "YYYY-MM-DD" -> name. San Francesco (4 October) is a
+ * national holiday again from 2026. Local patron saints are not included:
+ * add them as closures ("MM-DD").
+ */
+export function italianHolidays(year: number): Map<string, string> {
+    const fixed: [string, string][] = [
+        ['01-01', 'Capodanno'], ['01-06', 'Epifania'], ['04-25', 'Festa della Liberazione'], ['05-01', 'Festa dei Lavoratori'],
+        ['06-02', 'Festa della Repubblica'], ['08-15', 'Ferragosto'], ['11-01', 'Ognissanti'], ['12-08', 'Immacolata Concezione'],
+        ['12-25', 'Natale'], ['12-26', 'Santo Stefano'],
+    ];
+    if (year >= 2026) fixed.push(['10-04', 'San Francesco, patrono d\'Italia']);
+    const out = new Map(fixed.map(([md, name]) => [`${year}-${md}`, name]));
+    const [em, ed] = easter(year);
+    out.set(dayAt(year, em, ed, 0).date, 'Pasqua');
+    out.set(dayAt(year, em, ed, 1).date, 'Lunedì dell\'Angelo');
+    return out;
+}
+
+/** Why `day` is a closed day, or null when its weekly hours apply. '' = closed, no reason given. */
+function closedReason(hours: OpeningHours, day: LocalDay): string | null {
+    for (const c of hours.closures ?? []) {
+        if (inClosure(c, day.date)) return c.reason === undefined ? '' : c.reason;
+    }
+    if (hours.holidays === 'it') {
+        const name = italianHolidays(Number(day.date.slice(0, 4))).get(day.date);
+        if (name !== undefined) return `per la festività: ${name}`;
+    }
+    if ((hours.closedDates ?? []).includes(day.date)) return '';
+    return null;
+}
+
+function inClosure(c: Closure, date: string): boolean {
+    const yearly = c.from.length === 5;
+    const key = yearly ? date.slice(5) : date;
+    const to = c.to ?? c.from;
+    // A yearly range across the new year ("12-24".."01-06") wraps around.
+    return yearly && to < c.from ? key >= c.from || key <= to : key >= c.from && key <= to;
+}
+
 function rangesOf(hours: OpeningHours, day: LocalDay): Range[] {
-    if ((hours.closedDates ?? []).includes(day.date)) return [];
+    if (closedReason(hours, day) !== null) return [];
     return (hours.weekly[day.weekday] ?? []).map(parseRange).sort((a, b) => a.from - b.from);
 }
 
@@ -80,6 +154,57 @@ function describeRanges(ranges: readonly Range[]): string {
 export function validateOpeningHours(hours: OpeningHours): void {
     for (const ranges of Object.values(hours.weekly)) for (const r of ranges ?? []) parseRange(r);
     for (const d of hours.closedDates ?? []) if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) throw new Error(`data non valida: "${d}" (attesa YYYY-MM-DD)`);
+    for (const c of hours.closures ?? []) {
+        const form = /^\d{4}-\d{2}-\d{2}$/.test(c.from) ? 'full' : /^\d{2}-\d{2}$/.test(c.from) ? 'yearly' : null;
+        if (form === null) throw new Error(`chiusura non valida: "${c.from}" (attesa YYYY-MM-DD, o MM-DD per ogni anno)`);
+        if (c.to !== undefined && (c.to.length !== c.from.length || !/^(\d{4}-)?\d{2}-\d{2}$/.test(c.to))) {
+            throw new Error(`chiusura non valida: "${c.to}" (stessa forma di "${c.from}")`);
+        }
+        if (c.to !== undefined && form === 'full' && c.to < c.from) throw new Error(`chiusura non valida: "${c.from}".."${c.to}" (la fine deve seguire l'inizio)`);
+    }
+}
+
+const WEEK_ORDER: Weekday[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+
+/**
+ * The weekly timetable in one sentence, consecutive days with the same hours grouped:
+ * «Orari settimanali: da lunedì a venerdì dalle 9:00 alle 13:00 e dalle 14:00 alle 18:00; sabato e domenica chiusa.»
+ */
+export function weeklySummary(hours: OpeningHours): string {
+    const key = (d: Weekday): string => (hours.weekly[d] ?? []).join(',');
+    const groups: Weekday[][] = [];
+    for (const d of WEEK_ORDER) {
+        const last = groups.at(-1);
+        if (last !== undefined && key(last[0] ?? 'mon') === key(d)) last.push(d);
+        else groups.push([d]);
+    }
+    const days = (g: Weekday[]): string => {
+        const first = DAY_NAMES[g[0] ?? 'mon'];
+        const last = DAY_NAMES[g.at(-1) ?? 'mon'];
+        if (g.length === 1) return first;
+        if (g.length === 2) return `${first} e ${last}`;
+        return `da ${first} a ${last}`;
+    };
+    const parts = groups.map((g) => {
+        const ranges = (hours.weekly[g[0] ?? 'mon'] ?? []).map(parseRange).sort((a, b) => a.from - b.from);
+        return ranges.length === 0 ? `${days(g)} chiusa` : `${days(g)} ${describeRanges(ranges)}`;
+    });
+    const holidays = hours.holidays === 'it' ? ` Chiusa nelle festività nazionali.` : '';
+    return `Orari settimanali: ${parts.join('; ')}.${holidays}`;
+}
+
+/** Closed days in the next `days` days that would otherwise be open, with their reason. */
+export function upcomingClosures(hours: OpeningHours, now: Date, timeZone: string, days = 14): string {
+    const { day: today } = localParts(now, timeZone);
+    const [y, m, d] = today.date.split('-').map(Number);
+    const items: string[] = [];
+    for (let offset = 1; offset <= days; offset++) {
+        const next = dayAt(y ?? 0, m ?? 1, d ?? 1, offset);
+        const reason = closedReason(hours, next);
+        if (reason === null || (hours.weekly[next.weekday] ?? []).length === 0) continue;
+        items.push(`${DAY_NAMES[next.weekday]} ${next.day} ${MONTHS[next.month - 1] ?? ''}${reason === '' ? '' : ` (${reason})`}`);
+    }
+    return items.length === 0 ? '' : `Chiusure nei prossimi ${days} giorni: ${items.join(', ')}.`;
 }
 
 /**
@@ -87,9 +212,18 @@ export function validateOpeningHours(hours: OpeningHours): void {
  * ha chiuso alle 12:30. Riapre lunedì 7 dicembre alle 9:00.»
  */
 export function openingState(hours: OpeningHours, now: Date, timeZone: string): string {
+    const text = openingSentences(hours, now, timeZone);
+    const subject = hours.subject ?? 'la filiale';
+    return subject === 'la filiale' ? text : text.replaceAll('la filiale', subject);
+}
+
+function openingSentences(hours: OpeningHours, now: Date, timeZone: string): string {
     const { day: today, minutes } = localParts(now, timeZone);
     const ranges = rangesOf(hours, today);
-    const todayText = ranges.length === 0 ? 'Oggi la filiale è chiusa.' : `Orari di oggi: ${describeRanges(ranges)}.`;
+    const reason = closedReason(hours, today);
+    const todayText = ranges.length === 0
+        ? `Oggi la filiale è chiusa${reason === null || reason === '' ? '' : ` ${reason}`}.`
+        : `Orari di oggi: ${describeRanges(ranges)}.`;
     const current = ranges.find((r) => minutes >= r.from && minutes < r.to);
     if (current !== undefined) {
         const later = ranges.find((r) => r.from >= current.to);

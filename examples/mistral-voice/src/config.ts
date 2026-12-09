@@ -73,6 +73,12 @@ export const STT_RECOVERY = {
 const openingHoursSchema = z.object({
     weekly: z.object(Object.fromEntries(WEEKDAYS.map((d) => [d, z.array(z.string()).optional()])) as Record<Weekday, z.ZodOptional<z.ZodArray<z.ZodString>>>),
     closedDates: z.array(z.string()).optional(),
+    /** it: closed on the Italian national holidays (Easter Monday included); local patron saints go in closures. */
+    holidays: z.enum(['it', 'none']).optional(),
+    /** Closures decided by the business: from/to "YYYY-MM-DD", or "MM-DD" for every year; reason said to the caller. */
+    closures: z.array(z.object({ from: z.string(), to: z.string().optional(), reason: z.string().min(1).optional() })).optional(),
+    /** Feminine singular noun used in the sentences: «la filiale» (default), «la sede». */
+    subject: z.string().min(1).optional(),
 }).superRefine((hours, ctx) => {
     try {
         validateOpeningHours(hours);
@@ -146,6 +152,15 @@ const cascadeSchema = z.object({
          * with the hours reliably). Absent: nothing is added.
          */
         openingHours: openingHoursSchema.optional(),
+        /**
+         * Products and brands the business works with, by category. When set, the system prompt lists
+         * them and asks the model to name only these (F2 fix check call 3: asked about Fortinet, the
+         * agent also talked about Palo Alto). Absent: nothing is added.
+         */
+        catalog: z.array(z.object({
+            category: z.string().min(1),
+            brands: z.array(z.string().min(1)).min(1),
+        })).optional(),
         /** Conversation messages kept (system prompt excluded). */
         maxHistoryMessages: z.number().int().positive().default(24),
     }).prefault({}),

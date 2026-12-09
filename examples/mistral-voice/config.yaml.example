@@ -58,7 +58,14 @@ cascade:
     #   weekly:                # mon..sun, "HH:MM-HH:MM" ranges; a missing day is closed
     #     mon: ["09:00-13:00", "14:30-18:00"]
     #     sat: ["09:00-12:30"]
-    #   closedDates: ["2026-12-25", "2026-12-26"]   # holidays and closures, YYYY-MM-DD
+    #   closedDates: ["2026-12-25", "2026-12-26"]   # extra closed days, YYYY-MM-DD
+    #   holidays: it           # closed on the Italian national holidays (Easter Monday included)
+    #   closures:              # business closures: "MM-DD" every year or "YYYY-MM-DD", optional range and reason
+    #     - { from: "08-10", to: "08-21", reason: "per ferie" }
+    #   subject: la sede       # feminine singular noun used in the sentences (default: la filiale)
+    # catalog:                 # optional: brands by category; the model names only these
+    #   - { category: "Firewall", brands: [Fortinet] }
+    #   - { category: "Centralini telefonici", brands: [3CX] }
   endCall:                     # function the model calls to hang up after the goodbye
     enabled: true
     # name: termina_chiamata

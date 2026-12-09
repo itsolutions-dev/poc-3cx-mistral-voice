@@ -662,7 +662,30 @@ describe('CascadeEngine', () => {
         await waitFor(() => llm.requests.length === 1);
         const system = llm.requests[0]?.[0]?.content ?? '';
         expect(system).toContain('Adesso la filiale è chiusa: oggi ha chiuso alle 12:30. Riapre lunedì 7 dicembre alle 9:00.');
+        expect(system).toContain('Orari settimanali: lunedì dalle 9:00 alle 13:00; da martedì a venerdì chiusa; sabato dalle 9:00 alle 12:30; domenica chiusa.');
         expect(system).not.toContain('termina_chiamata');
+        t.hangup.abort();
+        await t.done;
+    });
+
+    it('writes the weekly hours, the holidays and the catalog of brands in the system prompt', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'Sì.' }]]);
+        const cascade = cascadeConfig({
+            llm: {
+                openingHours: { weekly: { mon: ['09:00-13:00'], tue: ['09:00-13:00'] }, holidays: 'it', subject: 'la sede' },
+                catalog: [{ category: 'Firewall', brands: ['Fortinet'] }, { category: 'Centralini telefonici', brands: ['3CX', 'Yealink'] }],
+            },
+        });
+        // Monday 7 December 2026, 10:00 in Rome: Tuesday 8 is the Immacolata.
+        const t = setup({ llm, cascade, wallClock: () => new Date('2026-12-07T09:00:00Z') });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Domani siete aperti?' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => llm.requests.length === 1);
+        const system = llm.requests[0]?.[0]?.content ?? '';
+        expect(system).toContain('Orari settimanali: lunedì e martedì dalle 9:00 alle 13:00; da mercoledì a domenica chiusa. Chiusa nelle festività nazionali.');
+        expect(system).toContain('Adesso la sede è aperta, fino alle 13:00.');
+        expect(system).toContain('Chiusure nei prossimi 14 giorni: martedì 8 dicembre (per la festività: Immacolata Concezione)');
+        expect(system).toContain('- Firewall: Fortinet\n- Centralini telefonici: 3CX, Yealink');
+        expect(system).toContain('Nomina solo questi marchi e prodotti');
         t.hangup.abort();
         await t.done;
     });

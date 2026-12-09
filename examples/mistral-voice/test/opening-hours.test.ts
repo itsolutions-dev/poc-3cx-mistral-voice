@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { openingState, parseRange, validateOpeningHours } from '../src/engine/cascade/opening-hours.ts';
+import { easter, italianHolidays, openingState, parseRange, upcomingClosures, validateOpeningHours, weeklySummary } from '../src/engine/cascade/opening-hours.ts';
 import type { OpeningHours } from '../src/engine/cascade/opening-hours.ts';
 
 // DBE pilot test data: Mon-Fri 9-13 and 14:30-18, Saturday 9-12:30, Sunday closed.
@@ -51,5 +51,60 @@ describe('opening state', () => {
         expect(() => parseRange('9-13')).toThrow(/HH:MM-HH:MM/);
         expect(() => validateOpeningHours({ weekly: { mon: ['25:00-26:00'] } })).toThrow();
         expect(() => validateOpeningHours({ weekly: {}, closedDates: ['8/12/2026'] })).toThrow(/YYYY-MM-DD/);
+    });
+});
+
+describe('holidays, closures and the weekly timetable', () => {
+    const office: OpeningHours = {
+        weekly: { mon: ['09:00-13:00', '14:00-18:00'], tue: ['09:00-13:00', '14:00-18:00'], wed: ['09:00-13:00', '14:00-18:00'], thu: ['09:00-13:00', '14:00-18:00'], fri: ['09:00-13:00', '14:00-18:00'] },
+        holidays: 'it',
+        closures: [{ from: '08-10', to: '08-21', reason: 'per ferie' }, { from: '2026-12-24', reason: 'per chiusura aziendale' }],
+        subject: 'la sede',
+    };
+
+    it('computes Easter and the Italian national holidays, Easter Monday and San Francesco included', () => {
+        expect(easter(2026)).toEqual([4, 5]);
+        expect(easter(2027)).toEqual([3, 28]);
+        expect(easter(2025)).toEqual([4, 20]);
+        const h = italianHolidays(2026);
+        expect(h.get('2026-04-06')).toBe('Lunedì dell\'Angelo');
+        expect(h.get('2026-12-08')).toBe('Immacolata Concezione');
+        expect(h.get('2026-10-04')).toContain('San Francesco');
+        expect(italianHolidays(2025).has('2025-10-04')).toBe(false);
+        expect(h.size).toBe(13);
+    });
+
+    it('a holiday on a working day is a closed day, with its name', () => {
+        // Tuesday 8 December 2026.
+        expect(openingState(office, at('2026-12-08T10:00'), TZ)).toBe('Oggi la sede è chiusa per la festività: Immacolata Concezione. Adesso la sede è chiusa. Riapre domani, mercoledì, alle 9:00.');
+        // Easter Monday 2026, summer time.
+        expect(openingState(office, new Date('2026-04-06T08:00:00Z'), TZ)).toContain('Oggi la sede è chiusa per la festività: Lunedì dell\'Angelo.');
+    });
+
+    it('business closures: a yearly range and a single day, with the reason', () => {
+        expect(openingState(office, new Date('2026-08-12T08:00:00Z'), TZ)).toBe('Oggi la sede è chiusa per ferie. Adesso la sede è chiusa. Riapre lunedì 24 agosto alle 9:00.');
+        expect(openingState(office, new Date('2027-08-20T08:00:00Z'), TZ)).toContain('chiusa per ferie');
+        // Wednesday 23 December evening: 24 closed (business), 25 and 26 holidays, 27 Sunday.
+        expect(openingState(office, at('2026-12-23T19:00'), TZ)).toContain('Riapre lunedì 28 dicembre alle 9:00.');
+    });
+
+    it('a yearly closure across the new year wraps around', () => {
+        const winter: OpeningHours = { weekly: { mon: ['09:00-12:00'], tue: ['09:00-12:00'], wed: ['09:00-12:00'], thu: ['09:00-12:00'], fri: ['09:00-12:00'] }, closures: [{ from: '12-31', to: '01-02' }] };
+        expect(openingState(winter, at('2026-12-31T10:00'), TZ)).toMatch(/^Oggi la filiale è chiusa\. /);
+        expect(openingState(winter, at('2027-01-04T10:00'), TZ)).toContain('aperta');
+    });
+
+    it('lists the weekly timetable grouping equal days, and the closures of the next two weeks', () => {
+        expect(weeklySummary(office)).toBe('Orari settimanali: da lunedì a venerdì dalle 9:00 alle 13:00 e dalle 14:00 alle 18:00, chiusa dalle 13:00 alle 14:00; sabato e domenica chiusa. Chiusa nelle festività nazionali.');
+        expect(upcomingClosures(office, at('2026-12-20T10:00'), TZ)).toBe('Chiusure nei prossimi 14 giorni: giovedì 24 dicembre (per chiusura aziendale), venerdì 25 dicembre (per la festività: Natale), venerdì 1 gennaio (per la festività: Capodanno).');
+        // Saturday 26 December is a holiday but the office is closed on Saturdays anyway: not listed.
+        expect(upcomingClosures(office, at('2026-12-20T10:00'), TZ)).not.toContain('26 dicembre');
+        expect(upcomingClosures(office, at('2026-11-10T10:00'), TZ)).toBe('');
+    });
+
+    it('rejects malformed closures', () => {
+        expect(() => validateOpeningHours({ weekly: {}, closures: [{ from: '10/08' }] })).toThrow(/MM-DD/);
+        expect(() => validateOpeningHours({ weekly: {}, closures: [{ from: '08-10', to: '2026-08-21' }] })).toThrow(/stessa forma/);
+        expect(() => validateOpeningHours({ weekly: {}, closures: [{ from: '2026-08-21', to: '2026-08-10' }] })).toThrow(/fine deve seguire/);
     });
 });

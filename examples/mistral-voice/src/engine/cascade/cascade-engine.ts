@@ -7,7 +7,7 @@ import { callerHangup, recordCallError, round2 } from '../voice-engine.ts';
 import type { EngineCall, VoiceEngine } from '../voice-engine.ts';
 import { SpeechOutput } from './speech-output.ts';
 import { SpeakableText } from './spoken-numbers.ts';
-import { openingState } from './opening-hours.ts';
+import { openingState, upcomingClosures, weeklySummary } from './opening-hours.ts';
 import { countWords, firstSentenceLength, isFarewell, sameWords, toolName } from './text.ts';
 import type { ChatMessage, LlmClient, LlmToolCall, SttConnector, SttEvent, SttStream, ToolSpec, TtsConnector, TtsEvent, TtsStream } from './ports.ts';
 
@@ -865,9 +865,12 @@ class CascadeCall {
         const wallNow = (this.deps.wallClock ?? (() => new Date()))();
         const date = `\n\nData e ora attuali: ${this.dateFormat.format(wallNow)} (fuso orario ${this.cfg.llm.timeZone}).`;
         const hours = this.cfg.llm.openingHours;
-        const opening = hours === undefined ? '' : ` ${openingState(hours, wallNow, this.cfg.llm.timeZone)}`;
+        const tz = this.cfg.llm.timeZone;
+        const upcoming = hours === undefined ? '' : upcomingClosures(hours, wallNow, tz);
+        const opening = hours === undefined ? '' : ` ${weeklySummary(hours)} ${openingState(hours, wallNow, tz)}${upcoming === '' ? '' : ` ${upcoming}`}`;
         const endCall = this.cfg.endCall.enabled ? ` ${this.cfg.endCall.prompt.replaceAll('{name}', this.cfg.endCall.name)}` : '';
-        const system: ChatMessage = { role: 'system', content: `${this.deps.settings.instructions}\n\n${this.cfg.llm.phoneStyle} ${this.cfg.llm.limits}${endCall}${date}${opening}${welcome}` };
+        const catalog = catalogText(this.cfg.llm.catalog);
+        const system: ChatMessage = { role: 'system', content: `${this.deps.settings.instructions}${catalog}\n\n${this.cfg.llm.phoneStyle} ${this.cfg.llm.limits}${endCall}${date}${opening}${welcome}` };
         // A speculative reply's user message is not in the history yet.
         const pendingUser: ChatMessage[] = reply.confirmed || reply.userText === null ? [] : [{ role: 'user', content: reply.userText }];
         return [system, ...this.history, ...pendingUser, ...reply.messages];
@@ -1622,4 +1625,16 @@ async function connectWithin<T extends { close(): Promise<void> }>(connect: () =
     } finally {
         if (timer !== null) clearTimeout(timer);
     }
+}
+
+/**
+ * cascade.llm.catalog in the system prompt: one line per category, and the rule to name only
+ * these brands. Empty when not configured.
+ */
+export function catalogText(catalog: CascadeConfig['llm']['catalog']): string {
+    if (catalog === undefined || catalog.length === 0) return '';
+    const lines = catalog.map((c) => `- ${c.category}: ${c.brands.join(', ')}`).join('\n');
+    return `\n\nProdotti e marchi che trattiamo, per categoria:\n${lines}\n`
+        + 'Nomina solo questi marchi e prodotti, ognuno nella sua categoria. Se il cliente chiede un marchio o un prodotto che non è nell\'elenco, '
+        + 'di\' che non lo trattiamo e, se c\'è, proponi quello che trattiamo nella stessa categoria. Se chiede di un marchio dell\'elenco, parla solo di quello.';
 }
