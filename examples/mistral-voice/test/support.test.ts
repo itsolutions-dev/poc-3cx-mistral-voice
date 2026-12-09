@@ -33,6 +33,8 @@ describe('config', () => {
         expect(cfg.cascade.llm.phoneStyle).toContain('non offrire altro aiuto e non chiedere se ha bisogno di altro');
         expect(cfg.cascade.llm.phoneStyle).toContain('quando il cliente ti ringrazia o dice di aver finito');
         // A config.yaml value still replaces the default.
+        expect(() => parseConfig({ ...minimalConfig, cascade: { llm: { openingHours: { weekly: { mon: ['18:00-09:00'] } } } } })).toThrow(/fine deve seguire/);
+        expect(parseConfig({ ...minimalConfig, cascade: { llm: { openingHours: { weekly: { mon: ['09:00-13:00'] }, closedDates: ['2026-12-25'] } } } }).cascade.llm.openingHours?.weekly.mon).toEqual(['09:00-13:00']);
         const custom = parseConfig({ ...minimalConfig, cascade: { llm: { phoneStyle: 'Breve.' } } });
         expect(custom.cascade.llm.phoneStyle).toBe('Breve.');
     });

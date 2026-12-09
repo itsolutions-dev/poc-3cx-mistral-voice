@@ -620,6 +620,22 @@ describe('CascadeEngine', () => {
         const system = llm.requests[0]?.[0]?.content ?? '';
         expect(system).toContain('giovedì 3 dicembre 2026');
         expect(system).toContain('18:45'); // Europe/Rome
+        expect(system).not.toContain('la filiale è'); // no opening hours configured
+        expect(system).toContain('rispondi con un breve saluto e nella stessa risposta chiama la funzione termina_chiamata.');
+        t.hangup.abort();
+        await t.done;
+    });
+
+    it('writes the opening state when the opening hours are configured', async () => {
+        const llm = new FakeLlm([[{ kind: 'text', text: 'No, siamo chiusi.' }]]);
+        const cascade = cascadeConfig({ llm: { openingHours: { weekly: { sat: ['09:00-12:30'], mon: ['09:00-13:00'] } } }, endCall: { enabled: false } });
+        // Saturday 5 December, 13:15 in Rome.
+        const t = setup({ llm, cascade, wallClock: () => new Date('2026-12-05T12:15:00Z') });
+        say(t.stt, { kind: 'turn_start' }, { kind: 'text', text: 'Siete aperti adesso?' }, { kind: 'turn_end', reason: 'threshold' });
+        await waitFor(() => llm.requests.length === 1);
+        const system = llm.requests[0]?.[0]?.content ?? '';
+        expect(system).toContain('Adesso la filiale è chiusa: oggi ha chiuso alle 12:30. Riapre lunedì 7 dicembre alle 9:00.');
+        expect(system).not.toContain('termina_chiamata');
         t.hangup.abort();
         await t.done;
     });

@@ -6,6 +6,7 @@ import type { CallUsageEvent, CascadeBargeInEvent, CascadeTurnEvent, TtsUsageEve
 import { callerHangup, recordCallError, round2 } from '../voice-engine.ts';
 import type { EngineCall, VoiceEngine } from '../voice-engine.ts';
 import { SpeechOutput } from './speech-output.ts';
+import { openingState } from './opening-hours.ts';
 import { countWords, firstSentenceLength, sameWords } from './text.ts';
 import type { ChatMessage, LlmClient, LlmToolCall, SttConnector, SttStream, ToolSpec, TtsConnector, TtsEvent, TtsStream } from './ports.ts';
 
@@ -628,9 +629,12 @@ class CascadeCall {
 
     private buildMessages(reply: Reply): ChatMessage[] {
         const welcome = this.welcomeSpoken === null ? '' : `\n\nHai già salutato il cliente dicendo: "${this.welcomeSpoken}"`;
-        const now = this.dateFormat.format((this.deps.wallClock ?? (() => new Date()))());
-        const date = `\n\nData e ora attuali: ${now} (fuso orario ${this.cfg.llm.timeZone}).`;
-        const system: ChatMessage = { role: 'system', content: `${this.deps.settings.instructions}\n\n${this.cfg.llm.phoneStyle} ${this.cfg.llm.limits}${date}${welcome}` };
+        const wallNow = (this.deps.wallClock ?? (() => new Date()))();
+        const date = `\n\nData e ora attuali: ${this.dateFormat.format(wallNow)} (fuso orario ${this.cfg.llm.timeZone}).`;
+        const hours = this.cfg.llm.openingHours;
+        const opening = hours === undefined ? '' : ` ${openingState(hours, wallNow, this.cfg.llm.timeZone)}`;
+        const endCall = this.cfg.endCall.enabled ? ` ${this.cfg.endCall.prompt.replaceAll('{name}', this.cfg.endCall.name)}` : '';
+        const system: ChatMessage = { role: 'system', content: `${this.deps.settings.instructions}\n\n${this.cfg.llm.phoneStyle} ${this.cfg.llm.limits}${endCall}${date}${opening}${welcome}` };
         // A speculative reply's user message is not in the history yet.
         const pendingUser: ChatMessage[] = reply.confirmed || reply.userText === null ? [] : [{ role: 'user', content: reply.userText }];
         return [system, ...this.history, ...pendingUser, ...reply.messages];

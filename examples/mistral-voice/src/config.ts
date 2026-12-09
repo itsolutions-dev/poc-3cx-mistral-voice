@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { load } from 'js-yaml';
 import { z } from 'zod';
+import { WEEKDAYS, validateOpeningHours } from './engine/cascade/opening-hours.ts';
+import type { Weekday } from './engine/cascade/opening-hours.ts';
 import { PocError } from './errors.ts';
 
 /**
@@ -31,6 +33,17 @@ function validTimeZone(timeZone: string): boolean {
         return false;
     }
 }
+
+const openingHoursSchema = z.object({
+    weekly: z.object(Object.fromEntries(WEEKDAYS.map((d) => [d, z.array(z.string()).optional()])) as Record<Weekday, z.ZodOptional<z.ZodArray<z.ZodString>>>),
+    closedDates: z.array(z.string()).optional(),
+}).superRefine((hours, ctx) => {
+    try {
+        validateOpeningHours(hours);
+    } catch (err) {
+        ctx.addIssue({ code: 'custom', message: err instanceof Error ? err.message : String(err) });
+    }
+});
 
 const cascadeSchema = z.object({
     stt: z.object({
@@ -85,6 +98,12 @@ const cascadeSchema = z.object({
         limits: z.string().default("Sei l'unico assistente di questa chiamata e la tua voce non si può cambiare: non puoi passare la chiamata ad altri assistenti o operatori, cambiare voce o nome, né fare cose per cui non hai una funzione. Se te lo chiedono, spiega con gentilezza che non è possibile e offri il tuo aiuto."),
         /** Time zone of the date and time written in the system prompt at each request. */
         timeZone: z.string().refine(validTimeZone, 'unknown time zone').default('Europe/Rome'),
+        /**
+         * Branch opening hours: when set, the system prompt also says whether the branch is open
+         * now and when it reopens, computed at each request (E2: no chat model compared the time
+         * with the hours reliably). Absent: nothing is added.
+         */
+        openingHours: openingHoursSchema.optional(),
         /** Conversation messages kept (system prompt excluded). */
         maxHistoryMessages: z.number().int().positive().default(24),
     }).prefault({}),
@@ -125,6 +144,13 @@ const cascadeSchema = z.object({
         enabled: z.boolean().default(true),
         name: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).default('termina_chiamata'),
         description: z.string().min(1).default('Chiude la telefonata. Usala quando la conversazione è finita: il cliente saluta, ringrazia e non ha altre domande, o chiede di chiudere. Prima saluta il cliente, poi chiama la funzione.'),
+        /**
+         * Added to the system prompt when the function is enabled; `{name}` is the function name.
+         * E2: Small and Ministral 8B said goodbye without calling the function (the call stayed
+         * open) despite its description; the user's decision (2026-12-05) is a spoken goodbye
+         * and the function in the same answer.
+         */
+        prompt: z.string().min(1).default('Quando il cliente saluta o dice di aver finito, rispondi con un breve saluto e nella stessa risposta chiama la funzione {name}.'),
         /** Spoken when the model hangs up without saying anything. */
         goodbye: z.string().min(1).default('Arrivederci.'),
         /** After the last word, so the end of the goodbye is played by 3CX before the drop. */
