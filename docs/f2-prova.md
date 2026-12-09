@@ -3,7 +3,7 @@
 Ramo `claude/f2-defaults`, da `claude/phase-0b-cascade`. Segue `docs/poc-0b-experiments.md` (raccomandazione per i default di F2).
 Legenda: **[M]** misurato, **[D]** dedotto.
 
-> I default non cambiano: `config.yaml` resta 160/50 e `mistral-small-2603`. Le prove usano `config-f2.yaml`.
+> Passo 4 deciso il 9 dicembre: la configurazione A (160/50, `mistral-small-2603`) è il default del codice (sezione «Passo 4»). Le prove di B usano `config-f2.yaml`.
 
 ## Passo 1. Configurazione di prova
 
@@ -248,6 +248,21 @@ Correzione (commit `4b32ca3`): il prompt ha ora i prossimi 14 giorni uno per uno
 | Vendete stampanti HP? | 5 («per le stampanti trattiamo Kyocera e Brother») | — |
 
 Commit `9ef8659`: ogni giorno chiuso del calendario dice quando si riapre. Verifica (5 ripetizioni, circa $0,003) [M]: «il 31 dicembre?» 5 su 5 con la riapertura giusta (lunedì 4 gennaio); «tra Natale e Capodanno?» ancora 0 su 5 («chiusi dal 23 dicembre al 1 gennaio»): Small unisce i due periodi di chiusura. Il riepilogo per l'orchestratore è in `docs/f2-report.md`.
+
+**Periodi raggruppati (commit `7591372`, deciso dall'utente) [M]:** il calendario finisce con le chiusure oltre il fine settimana e i giorni di apertura già raggruppati. Verifica, 5 ripetizioni, circa $0,002: «il 24 e il 28?» 5 su 5; «tra Natale e Capodanno quando siete aperti?» 2 su 5 (prima 0): 3 risposte dicono ancora «chiusi da mercoledì 23 dicembre a domenica 3 gennaio».
+
+## Passo 4. Default (deciso dall'utente il 9 dicembre: opzione 2)
+
+Commit `a12c4b5`. La configurazione A, tenuta dopo la prova al telefono, diventa il default del codice e di `config.yaml.example`, così un'installazione nuova (per esempio il pilota DBE) parte dai valori provati:
+
+| Opzione | Prima | Ora |
+| --- | --- | --- |
+| `cascade.stt.targetStreamingDelayMs` | 240 | 160 |
+| `cascade.stt.turnDetection` | predefinite del servizio | invariato |
+| `cascade.endSettleMs` | 150 | 50 |
+| Modello della chat senza `cascade.llm.model` né `mistral.llmModel` | `mistral-small-latest` | `mistral-small-2603` (versione fissa) |
+
+`config.yaml` (A) e `config-f2.yaml` (B) restano come sono: hanno già i loro valori scritti. Build, lint e 226 test superati.
 
 ## Passo 3. Regole del prompt
 

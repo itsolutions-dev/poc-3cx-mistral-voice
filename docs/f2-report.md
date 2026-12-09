@@ -5,8 +5,8 @@ Legenda: **[M]** misurato, **[D]** dedotto.
 
 ## In breve
 
-- **Ramo:** `claude/f2-defaults`, pubblicato; ultimo commit di codice `9ef8659`. Non è ancora unito a `master` né a `claude/phase-0b-cascade`.
-- **Configurazione predefinita invariata:** turno a 160 ms con soglie predefinite, `endSettleMs` 50, modello `mistral-small-2603` (configurazione A). La proposta di F2 (B: 80 ms, soglie «pronte», `ministral-14b-2512`) è stata provata al telefono e **non va adottata** così com'è (sezione 1). Il passo 4 (cambiare i default) resta una decisione dell'utente; la raccomandazione è tenere A [D].
+- **Ramo:** `claude/f2-defaults`, pubblicato; ultimo commit di codice `a12c4b5`. Non è ancora unito a `master` né a `claude/phase-0b-cascade`.
+- **Passo 4 deciso (opzione 2):** la configurazione A diventa il default del codice e di `config.yaml.example`: turno a 160 ms con soglie predefinite, `endSettleMs` 50, modello `mistral-small-2603` (prima 240 ms, 150 ms e `mistral-small-latest`). La proposta di F2 (B: 80 ms, soglie «pronte», `ministral-14b-2512`) è stata provata al telefono e **non è stata adottata** (sezione 1). I `config.yaml` di prova non cambiano.
 - **Corretti e verificati al telefono:** chiusura della chiamata, numeri letti in parole, risposte più corte, voce a blocchi. **Corretti e verificati con il modello, non al telefono:** orari con festività e chiusure aziendali, marchi per categoria, prima persona plurale. **Aggiunti, verificati solo con un'apertura di sessione:** riconnessione della trascrizione (con test), parole del settore per la trascrizione.
 - **Costo della giornata:** circa $1,1 (13 telefonate ≈ $0,96; verifiche con le API e `llm-bench` ≈ $0,10–0,13) [D, a $0,017 al minuto di telefonata].
 
@@ -113,16 +113,17 @@ Con la regola della prima persona plurale, «Fate orario continuato o chiudete a
 
 L'ultima correzione (`9ef8659`) aggiunge a ogni giorno chiuso quando si riapre («CHIUSA tutto il giorno (per Natale), riapre lunedì 28 dicembre alle 9:00»). Verifica (Small, 5 ripetizioni, circa $0,003) [M]:
 - «Il 31 dicembre siete aperti?»: **5 su 5** giuste («chiusi per l'ultimo dell'anno, riapriamo lunedì 4 gennaio alle 9:00»; prima 0 su 5 sulla riapertura).
-- «Tra Natale e Capodanno quando siete aperti?»: **ancora 0 su 5**: «chiusi dal 23 dicembre al 1 gennaio» (o al 3 gennaio), mentre il 28, 29 e 30 sono aperti. Small unisce i due periodi di chiusura in uno. Rimedio possibile, non fatto: scrivere nel prompt anche i periodi già raggruppati («chiusi dal 23 al 27 dicembre e dal 31 dicembre al 3 gennaio; aperti 28, 29 e 30 dicembre»).
+- «Tra Natale e Capodanno quando siete aperti?»: **ancora 0 su 5**: «chiusi dal 23 dicembre al 1 gennaio» (o al 3 gennaio), mentre il 28, 29 e 30 sono aperti. Small unisce i due periodi di chiusura in uno.
+
+Correzione `7591372`: in fondo al calendario i periodi già raggruppati («Chiusure oltre al fine settimana: da mercoledì 23 a domenica 27 dicembre; da giovedì 31 dicembre a domenica 3 gennaio; mercoledì 6 gennaio. Giorni di apertura: lunedì 21 e martedì 22 dicembre; da lunedì 28 a mercoledì 30 dicembre; …»). Verifica (5 ripetizioni, circa $0,002) [M]: «il 24 e il 28?» ancora 5 su 5; «tra Natale e Capodanno?» **2 su 5** (prima 0): 3 risposte dicono ancora «chiusi da mercoledì 23 dicembre a domenica 3 gennaio». È il limite di Small su una domanda che chiede di combinare più periodi [D]; le domande su una data restano giuste.
 
 ## 6. Aperto
 
 **Decisioni dell'utente:**
-- Passo 4: tenere A come default (raccomandato) o altro.
 - Unire `claude/f2-defaults` nel ramo principale dell'esempio.
 
 **Da verificare:**
-- Domande su un periodo («tra Natale e Capodanno»): ancora sbagliate 5 su 5; proposta: periodi raggruppati nel prompt.
+- Domande su un periodo («tra Natale e Capodanno»): giuste 2 su 5 anche con i periodi raggruppati. Altre leve possibili, non provate: un modello più forte per la chat, o una funzione che risponda sulle date.
 - San Francesco (4 ottobre) è nell'elenco delle feste nazionali dal 2026: da confermare.
 - Il santo patrono locale non è compreso: va aggiunto fra le `closures`.
 - Riconnessione della trascrizione: provata solo nei test; un guasto vero non si può provocare.
