@@ -5,7 +5,7 @@ Legenda: **[M]** misurato, **[D]** dedotto.
 
 ## In breve
 
-- **Ramo:** `claude/f2-defaults`, pubblicato; ultimo commit di codice `a12c4b5`. Non è ancora unito a `master` né a `claude/phase-0b-cascade`.
+- **Ramo:** `claude/f2-defaults`, unito il 9 dicembre (avanzamento rapido, nessun conflitto) in `claude/phase-0b-cascade`, il ramo di lavoro dell'esempio; ultimo commit di codice `a12c4b5`. Il server di prova è aggiornato a quel ramo. Non è unito a `master` (che non ha ancora neppure la fase 0b).
 - **Passo 4 deciso (opzione 2):** la configurazione A diventa il default del codice e di `config.yaml.example`: turno a 160 ms con soglie predefinite, `endSettleMs` 50, modello `mistral-small-2603` (prima 240 ms, 150 ms e `mistral-small-latest`). La proposta di F2 (B: 80 ms, soglie «pronte», `ministral-14b-2512`) è stata provata al telefono e **non è stata adottata** (sezione 1). I `config.yaml` di prova non cambiano.
 - **Corretti e verificati al telefono:** chiusura della chiamata, numeri letti in parole, risposte più corte, voce a blocchi. **Corretti e verificati con il modello, non al telefono:** orari con festività e chiusure aziendali, marchi per categoria, prima persona plurale. **Aggiunti, verificati solo con un'apertura di sessione:** riconnessione della trascrizione (con test), parole del settore per la trascrizione.
 - **Costo della giornata:** circa $1,1 (13 telefonate ≈ $0,96; verifiche con le API e `llm-bench` ≈ $0,10–0,13) [D, a $0,017 al minuto di telefonata].
@@ -120,7 +120,7 @@ Correzione `7591372`: in fondo al calendario i periodi già raggruppati («Chius
 ## 6. Aperto
 
 **Decisioni dell'utente:**
-- Unire `claude/f2-defaults` nel ramo principale dell'esempio.
+- Se e quando unire `claude/phase-0b-cascade` (fase 0b e F2) in `master`.
 
 **Da verificare:**
 - Domande su un periodo («tra Natale e Capodanno»): giuste 2 su 5 anche con i periodi raggruppati. Altre leve possibili, non provate: un modello più forte per la chat, o una funzione che risponda sulle date.
@@ -138,5 +138,5 @@ Correzione `7591372`: in fondo al calendario i periodi già raggruppati («Chius
 
 - **Codice:** `examples/mistral-voice/src/engine/cascade/` (`cascade-engine.ts`, `opening-hours.ts`, `spoken-numbers.ts`, `mistral-adapters.ts`), opzioni in `src/config.ts`.
 - **Documenti:** `docs/f2-prova.md` (diario completo di F2), questo report.
-- **Server di prova:** `root@172.22.10.205`, container `poc-mistral`, repository in `/root/poc`. È sul ramo `claude/phase-0b-cascade`, quindi per provare F2 serve prima `git switch claude/f2-defaults`. L'agente è fermo.
+- **Server di prova:** `root@172.22.10.205`, container `poc-mistral`, repository in `/root/poc`. È sul ramo `claude/phase-0b-cascade`, che contiene F2. L'agente è fermo.
 - **Dati riservati:** le trascrizioni delle telefonate non sono mai salvate. Le registrazioni 3CX sono in `examples/mistral-voice/recordings`, ignorata da git, e sono state analizzate solo numericamente. Le risposte sintetiche del banco di prova sono in `results/`, ignorata da git.
