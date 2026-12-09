@@ -34,8 +34,32 @@ function validTimeZone(timeZone: string): boolean {
     }
 }
 
-/** cascade.endCall.prompt default; `{name}` is the function name. */
-export const END_CALL_PROMPT = 'Quando il cliente ti saluta per chiudere la telefonata (per esempio «arrivederci», «buona giornata», «a posto così»), rispondi con un breve saluto e nella stessa risposta chiama la funzione {name}. Un semplice «grazie» non chiude la telefonata.';
+/**
+ * cascade.endCall.prompt default; `{name}` is the function name. F2 phone test (2026-12-09): with
+ * "Un semplice «grazie» non chiude la telefonata" both models still hung up on "Ah, ok, grazie."
+ * (Small 1 of 4, Ministral 14B 4 of 4): the rule now says what to answer instead, word for word
+ * (with "chiedi se può esserti utile in altro" Small said "Può esserti utile in altro?").
+ */
+export const END_CALL_PROMPT = 'Chiama la funzione {name} solo quando il cliente si congeda (per esempio «arrivederci», «buona giornata», «a posto così», «è tutto»): rispondi con un breve saluto e chiama la funzione nella stessa risposta. '
+    + 'Se il cliente dice solo «grazie», «ok» o «perfetto», senza congedarsi, la telefonata non è finita: non chiamare {name}, rispondi «Prego. Posso esserle utile in altro?».';
+
+/**
+ * cascade.endCall.farewells default: words of a caller who is leaving. Without one in the caller's
+ * last turn, a hang-up asked by the model waits longer (unconfirmedWaitMs) for the caller to go on.
+ */
+export const FAREWELLS = [
+    'arrivederci', 'arrivederla', 'buona giornata', 'buona serata', 'buona sera', 'buonasera', 'buona notte', 'buonanotte', 'buon lavoro',
+    'buon pomeriggio', 'buona domenica', 'buon fine settimana', 'buon weekend', 'ciao', 'a presto', 'alla prossima', 'a posto così',
+    'apposto così', 'è tutto', 'nient\'altro', 'niente altro', 'basta così', 'la saluto', 'saluti', 'può chiudere', 'chiudo',
+];
+
+/** cascade.sttRecovery texts. */
+export const STT_RECOVERY = {
+    apology: 'Mi scusi, ho un piccolo problema tecnico. Un attimo, per favore.',
+    resumed: 'Eccomi, mi scusi per l\'attesa. Può ripetere, per favore?',
+    repeat: 'Mi scusi, non ho sentito bene. Può ripetere, per favore?',
+    goodbye: 'Mi scusi, in questo momento ho un problema tecnico e non riesco a sentirla. La preghiamo di richiamare tra qualche minuto. Arrivederci.',
+} as const;
 
 const openingHoursSchema = z.object({
     weekly: z.object(Object.fromEntries(WEEKDAYS.map((d) => [d, z.array(z.string()).optional()])) as Record<Weekday, z.ZodOptional<z.ZodArray<z.ZodString>>>),
@@ -116,6 +140,11 @@ const cascadeSchema = z.object({
         /** Rate of the raw PCM (float32) returned by the realtime speech endpoint. */
         sampleRate: sampleRateSchema.default(24000),
         streamingMode: z.enum(['responsive', 'long_form']).default('responsive'),
+        /**
+         * Numbers written in words before the synthesis ("365" -> "trecentosessantacinque", phone
+         * numbers digit by digit): F2 phone test, Voxtral read "365" as "tre sessantacinque".
+         */
+        spokenNumbers: z.boolean().default(true),
     }).prefault({}),
     /**
      * Barge-in while the agent speaks: the speech is paused at once and cancelled only when
@@ -156,8 +185,45 @@ const cascadeSchema = z.object({
         prompt: z.string().min(1).default(END_CALL_PROMPT),
         /** Spoken when the model hangs up without saying anything. */
         goodbye: z.string().min(1).default('Arrivederci.'),
-        /** After the last word, so the end of the goodbye is played by 3CX before the drop. */
+        /**
+         * After the last word, so the end of the goodbye is played by 3CX before the drop. If the
+         * caller starts talking meanwhile, the call stays open and their turn is answered.
+         */
         afterSpeechMs: z.number().int().min(0).default(800),
+        /** Words or phrases (lower case) that make the caller's last turn a farewell. */
+        farewells: z.array(z.string().min(1)).default([...FAREWELLS]),
+        /**
+         * The model hung up but the caller's last turn had no farewell ("Ah, ok, grazie."): wait
+         * this long after the goodbye for the caller to go on (F2 phone test, call 7 bis: hung up while
+         * the caller said "Un'ultima cosa"). Used when longer than afterSpeechMs.
+         */
+        unconfirmedWaitMs: z.number().int().min(0).default(2500),
+        /** The longest extra wait for a caller who started talking during the wait to finish the turn. */
+        maxTalkWaitMs: z.number().int().min(0).default(4000),
+        /**
+         * The caller took leave (a farewell), the agent answered without hanging up, and nobody
+         * speaks for this long: hang up. F2 bench check: Small said "Buona giornata." without the
+         * function in 7 of 15 farewells. 0 = never.
+         */
+        farewellSilenceMs: z.number().int().min(0).default(4000),
+    }).prefault({}),
+    /**
+     * The transcription connection lost during a call (F2 phone test, call 7: "the streaming
+     * transcription engine is unavailable", the call dropped silently). The agent reconnects; if it
+     * takes longer than apologyAfterMs it tells the caller; after giveUpMs it says goodbye and hangs up.
+     */
+    sttRecovery: z.object({
+        /** 0 = no reconnection: the call ends at once, as before. */
+        giveUpMs: z.number().int().min(0).default(15000),
+        apologyAfterMs: z.number().int().min(0).default(1500),
+        /** The longest wait for one connection attempt. */
+        connectTimeoutMs: z.number().int().positive().default(4000),
+        apology: z.string().min(1).default(STT_RECOVERY.apology),
+        /** After an apology, once the transcription is back. */
+        resumed: z.string().min(1).default(STT_RECOVERY.resumed),
+        /** Back without an apology, but the caller was talking when it was lost. */
+        repeat: z.string().min(1).default(STT_RECOVERY.repeat),
+        goodbye: z.string().min(1).default(STT_RECOVERY.goodbye),
     }).prefault({}),
     /** Caller silent for long (gone, or forgot the call): ask, then say goodbye and hang up. */
     idle: z.object({

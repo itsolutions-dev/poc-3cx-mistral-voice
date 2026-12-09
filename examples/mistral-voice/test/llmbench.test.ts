@@ -13,9 +13,9 @@ const scenario = (id: string): Scenario => {
 const call = (name: string, args: Record<string, unknown>) => ({ id: 'c1', name, arguments: JSON.stringify(args) });
 
 describe('scenarios', () => {
-    it('has 30 scenarios covering every topic, with valid turns and known functions', () => {
-        expect(SCENARIOS).toHaveLength(30);
-        expect(new Set(SCENARIOS.map((s) => s.id)).size).toBe(30);
+    it('has 32 scenarios covering every topic, with valid turns and known functions', () => {
+        expect(SCENARIOS).toHaveLength(32);
+        expect(new Set(SCENARIOS.map((s) => s.id)).size).toBe(32);
         expect(new Set(SCENARIOS.map((s) => s.topic))).toEqual(new Set(['orari', 'non-so', 'messaggio', 'richiesta', 'trasferimento', 'chiusura', 'cambio']));
         const tools = new Set(TOOLS.map((t) => t.name));
         for (const s of SCENARIOS) {
@@ -36,7 +36,7 @@ describe('scenarios', () => {
 
     it('f2 variant: the agent end-call rule, the opening state and the required callback fields', () => {
         const f2 = systemPrompt('f2', new Date('2026-12-05T12:15:00Z'));
-        expect(f2).toContain('nella stessa risposta chiama la funzione termina_chiamata.');
+        expect(f2).toContain('rispondi con un breve saluto e chiama la funzione nella stessa risposta.');
         expect(f2).toContain('Adesso la filiale è chiusa: oggi ha chiuso alle 12:30. Riapre lunedì 7 dicembre alle 9:00.');
         expect(f2).toContain('tutti e tre obbligatori');
         expect(f2).toContain('non chiamarla mai con il numero o la fascia vuoti');

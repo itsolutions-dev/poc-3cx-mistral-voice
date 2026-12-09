@@ -33,3 +33,19 @@ export function firstSentenceLength(text: string): number {
 export function toolName(raw: string): string {
     return /^[a-zA-Z0-9_-]*/.exec(raw.trim())?.[0] ?? '';
 }
+
+/**
+ * The text contains one of the phrases as whole words, ignoring case and punctuation
+ * ("Ok, è tutto. Grazie!" contains "è tutto"; "tuttologo" does not contain "tutto").
+ */
+export function isFarewell(text: string, phrases: readonly string[]): boolean {
+    const t = words(text);
+    return phrases.some((phrase) => {
+        const p = words(phrase);
+        if (p.length === 0) return false;
+        for (let i = 0; i + p.length <= t.length; i++) {
+            if (p.every((w, j) => t[i + j] === w)) return true;
+        }
+        return false;
+    });
+}

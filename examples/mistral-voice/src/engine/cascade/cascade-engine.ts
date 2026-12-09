@@ -2,13 +2,14 @@ import { Float32Carry } from '../../audio/pcm.ts';
 import type { CascadeConfig, PricingConfig } from '../../config.ts';
 import { errorMessage } from '../../errors.ts';
 import { maskText } from '../../log.ts';
-import type { CallUsageEvent, CascadeBargeInEvent, CascadeTurnEvent, TtsUsageEvent } from '../../metrics/events.ts';
+import type { CallUsageEvent, CascadeBargeInEvent, CascadeEndCallEvent, CascadeTurnEvent, SttRecoveryEvent, TtsUsageEvent } from '../../metrics/events.ts';
 import { callerHangup, recordCallError, round2 } from '../voice-engine.ts';
 import type { EngineCall, VoiceEngine } from '../voice-engine.ts';
 import { SpeechOutput } from './speech-output.ts';
+import { SpeakableText } from './spoken-numbers.ts';
 import { openingState } from './opening-hours.ts';
-import { countWords, firstSentenceLength, sameWords, toolName } from './text.ts';
-import type { ChatMessage, LlmClient, LlmToolCall, SttConnector, SttStream, ToolSpec, TtsConnector, TtsEvent, TtsStream } from './ports.ts';
+import { countWords, firstSentenceLength, isFarewell, sameWords, toolName } from './text.ts';
+import type { ChatMessage, LlmClient, LlmToolCall, SttConnector, SttEvent, SttStream, ToolSpec, TtsConnector, TtsEvent, TtsStream } from './ports.ts';
 
 export interface CascadeSettings {
     instructions: string;
@@ -55,6 +56,10 @@ const HANGUP_CHECK_MS = 50;
  * new turn, not a backchannel (the agent often ends with a question).
  */
 const REPLY_TAIL_MS = 1000;
+/** Waits before each transcription reconnection attempt (the last one repeats until cascade.sttRecovery.giveUpMs). */
+const RECONNECT_DELAYS_MS = [0, 500, 1000, 2000];
+/** Tool result left in the history when the caller goes on after a goodbye: the model knows the call is open. */
+const KEPT_OPEN_RESULT = '{"esito":"il cliente ha ripreso a parlare: la chiamata resta aperta"}';
 
 /**
  * Our own pipeline: Voxtral realtime transcription (with its turn detection) ->
@@ -108,6 +113,8 @@ interface Reply {
     heldAudio: Int16Array[];
     /** Its speech generation was closed before the confirmation. */
     flushed: boolean;
+    /** Numbers in words for the synthesis (cascade.tts.spokenNumbers); null = text as written. */
+    speech: SpeakableText | null;
     metrics: {
         startedOn: 'eager_end' | 'end';
         eagerEndAt: number | null;
@@ -147,6 +154,26 @@ interface Hold {
     timer: ReturnType<typeof setTimeout> | null;
 }
 
+interface PendingHangup {
+    reply: Reply;
+    reason: string;
+    /** The caller's last turn had a farewell; null when the agent hangs up on its own (idle, failure). */
+    farewell: boolean | null;
+    waitMs: number;
+    /** The end-call function's result in the history, rewritten if the call stays open. */
+    toolMessage: ChatMessage | null;
+}
+
+interface SttDown {
+    since: number;
+    attempts: number;
+    apologized: boolean;
+    /** The caller was talking when the connection was lost. */
+    turnLost: boolean;
+    /** Apology check while reconnecting; safety drop after giving up. */
+    timer: ReturnType<typeof setTimeout> | null;
+}
+
 /** State of one call. Every handler runs on the event loop: no locking needed. */
 class CascadeCall {
     private readonly call: EngineCall;
@@ -166,6 +193,14 @@ class CascadeCall {
     private endCall: ((reason: string) => void) | null = null;
     private hangupTimer: ReturnType<typeof setTimeout> | null = null;
     private idleTimer: ReturnType<typeof setInterval> | null = null;
+    /** A hang-up waiting for its goodbye to be played; a caller turn confirmed meanwhile keeps the call open. */
+    private pendingHangup: PendingHangup | null = null;
+    /** The transcription opened a caller turn that has not ended yet. */
+    private callerTurnOpen = false;
+    /** The caller's last confirmed turn was a farewell (cascade.endCall.farewellSilenceMs). */
+    private lastTurnFarewell = false;
+    /** The transcription connection is lost and being replaced (cascade.sttRecovery). */
+    private sttDown: SttDown | null = null;
     /** Last time the caller or the agent was heard (cascade.idle). */
     private lastActivityAt = 0;
     /** The idle question was asked and the caller has not spoken since. */
@@ -279,7 +314,6 @@ class CascadeCall {
 
     private async converse(): Promise<string> {
         const { call } = this;
-        const stt = this.stt as SttStream;
         const fatal = new Promise<string>((resolve) => {
             this.fatal = resolve;
         });
@@ -289,68 +323,250 @@ class CascadeCall {
         call.audio.setLocalBargeInHandler((at) => this.onLocalBargeIn(at));
         await call.audio.start();
         this.output.start();
-        const pump = this.pumpAudio(stt).then(() => 'audio_ended', (err: unknown) => {
+        const pump = this.pumpAudio().then(() => 'audio_ended', (err: unknown) => {
             if (this.ending) return 'audio_ended';
             recordCallError(call, 'audio', err, true);
             return 'audio_failed';
         });
-        const listen = this.listen(stt).then(() => 'stt_closed', (err: unknown) => {
-            if (this.ending) return 'stt_closed';
-            recordCallError(call, 'session', err, true);
-            return 'stt_failed';
-        });
+        // A lost transcription does not end the call: it is reconnected (cascade.sttRecovery).
+        if (this.stt !== null) void this.listen(this.stt);
         const welcome = this.deps.settings.welcomeMessage;
         if (welcome !== undefined && welcome.trim() !== '') this.startReply(null, welcome);
         this.lastActivityAt = call.clock.now();
         if (this.cfg.idle.promptAfterMs > 0) this.idleTimer = setInterval(() => this.checkIdle(), IDLE_CHECK_MS);
         const hangup = callerHangup(call.callerGone).then(() => 'caller_hangup');
-        return Promise.race([hangup, pump, listen, fatal, agentHangup]);
+        return Promise.race([hangup, pump, fatal, agentHangup]);
     }
 
-    private async pumpAudio(stt: SttStream): Promise<void> {
+    private async pumpAudio(): Promise<void> {
         for await (const frame of this.call.audio.inputAudio()) {
             if (this.ending) return;
+            const stt = this.stt;
+            // Transcription reconnecting: the caller cannot be heard meanwhile.
+            if (stt === null) continue;
             this.usage.sttBytes += frame.byteLength;
-            await stt.sendAudio(frame);
+            try {
+                await stt.sendAudio(frame);
+            } catch (err) {
+                this.onSttLost(stt, err);
+            }
         }
     }
 
     private async listen(stt: SttStream): Promise<void> {
-        for await (const event of stt.events()) {
-            if (this.ending && event.kind !== 'done') continue;
-            if (this.cfg.traceStt) this.traceStt(event.kind, event.kind === 'text' ? event.text.length : 0);
-            if (event.kind === 'turn_start' || event.kind === 'text') this.onCallerActivity();
-            switch (event.kind) {
-                case 'text':
-                    this.userText += event.text;
-                    this.onText();
-                    break;
-                case 'turn_start':
-                    this.onTurnStart();
-                    break;
-                case 'eager_end':
-                    this.onEagerEnd();
-                    break;
-                case 'resume':
-                    this.eagerEndAt = null;
-                    this.discardSpeculative('resume');
-                    break;
-                case 'turn_end':
-                    this.onTurnEnd();
-                    break;
-                case 'done':
-                    this.usage.sttAudioSeconds = event.audioSeconds;
-                    this.sttDone.resolve();
-                    return;
-                case 'error':
-                    this.call.recorder.record({
-                        type: 'call_error', ts: this.call.clock.now(), side: 'agent', callId: this.call.callId,
-                        stage: 'session', code: 'stt_error', message: event.message, fatal: false,
-                    });
-                    this.call.log.warn({ err: event.message }, 'transcription error');
-                    break;
+        try {
+            for await (const event of stt.events()) {
+                if (stt !== this.stt) return; // replaced after a loss
+                if (this.ending && event.kind !== 'done') continue;
+                if (this.onSttEvent(event)) return;
+            }
+            this.onSttLost(stt, new Error('transcription connection closed'));
+        } catch (err) {
+            this.onSttLost(stt, err);
+        }
+    }
+
+    /** Returns true when the stream is over (done, or lost). */
+    private onSttEvent(event: SttEvent): boolean {
+        if (this.cfg.traceStt) this.traceStt(event.kind, event.kind === 'text' ? event.text.length : 0);
+        if (event.kind === 'turn_start' || event.kind === 'text') this.onCallerActivity();
+        switch (event.kind) {
+            case 'text':
+                this.userText += event.text;
+                this.onText();
+                break;
+            case 'turn_start':
+                this.callerTurnOpen = true;
+                this.onTurnStart();
+                break;
+            case 'eager_end':
+                this.onEagerEnd();
+                break;
+            case 'resume':
+                this.eagerEndAt = null;
+                this.discardSpeculative('resume');
+                break;
+            case 'turn_end':
+                this.callerTurnOpen = false;
+                this.onTurnEnd();
+                break;
+            case 'done':
+                // Of the last connection only: a lost one sends no usage.
+                this.usage.sttAudioSeconds = event.audioSeconds;
+                this.sttDone.resolve();
+                return true;
+            case 'error': {
+                this.call.recorder.record({
+                    type: 'call_error', ts: this.call.clock.now(), side: 'agent', callId: this.call.callId,
+                    stage: 'session', code: 'stt_error', message: event.message, fatal: false,
+                });
+                this.call.log.warn({ err: event.message }, 'transcription error');
+                // F2 call 7: "the streaming transcription engine is unavailable", then the connection
+                // closed a second later. Any error is taken as a lost connection: replacing it costs
+                // about 0.3 s, waiting for the close lost the call.
+                if (this.stt !== null) this.onSttLost(this.stt, new Error(event.message));
+                return true;
             }
         }
+        return false;
+    }
+
+    /* ---------------- transcription recovery (cascade.sttRecovery) ---------------- */
+
+    private onSttLost(stt: SttStream, err: unknown): void {
+        if (this.ending || stt !== this.stt || this.sttDown !== null) return;
+        const cfg = this.cfg.sttRecovery;
+        const now = this.call.clock.now();
+        this.call.recorder.record({
+            type: 'call_error', ts: now, side: 'agent', callId: this.call.callId,
+            stage: 'session', code: 'stt_lost', message: errorMessage(err), fatal: cfg.giveUpMs === 0,
+        });
+        this.call.log.warn({ err: errorMessage(err) }, 'transcription lost');
+        const turnLost = this.isCallerTalking();
+        this.stt = null;
+        void stt.close().catch(() => undefined);
+        this.dropCallerTurn();
+        if (cfg.giveUpMs === 0) {
+            this.fatal?.('stt_failed');
+            return;
+        }
+        const down: SttDown = { since: now, attempts: 0, apologized: false, turnLost, timer: null };
+        this.sttDown = down;
+        down.timer = setInterval(() => this.maybeApologize(down), IDLE_CHECK_MS);
+        void this.reconnectStt(down);
+    }
+
+    /** The words of a turn cut by the loss are not answered: the caller is asked to repeat. */
+    private dropCallerTurn(): void {
+        if (this.settleTimer !== null) {
+            clearTimeout(this.settleTimer);
+            this.settleTimer = null;
+        }
+        this.userText = '';
+        this.eagerEndAt = null;
+        this.lateTurnEndAt = null;
+        this.callerTurnOpen = false;
+        this.discardSpeculative('other');
+        this.resetDiscarded();
+        this.endHold('resumed', 0);
+    }
+
+    private async reconnectStt(down: SttDown): Promise<void> {
+        const cfg = this.cfg.sttRecovery;
+        const deadline = down.since + cfg.giveUpMs;
+        for (let attempt = 0; ; attempt++) {
+            const delay = RECONNECT_DELAYS_MS[Math.min(attempt, RECONNECT_DELAYS_MS.length - 1)] ?? 0;
+            if (delay > 0) await sleep(Math.min(delay, Math.max(0, deadline - this.call.clock.now())));
+            if (this.ending || this.sttDown !== down) return;
+            const left = deadline - this.call.clock.now();
+            if (left <= 0) break;
+            down.attempts++;
+            try {
+                const stt = await connectWithin(this.deps.stt, Math.min(cfg.connectTimeoutMs, left));
+                if (this.ending || this.sttDown !== down) {
+                    void stt.close().catch(() => undefined);
+                    return;
+                }
+                this.onSttRecovered(down, stt);
+                return;
+            } catch (err) {
+                this.call.recorder.record({
+                    type: 'call_error', ts: this.call.clock.now(), side: 'agent', callId: this.call.callId,
+                    stage: 'session', code: 'stt_reconnect_failed', message: errorMessage(err), fatal: false,
+                });
+            }
+        }
+        if (this.ending || this.sttDown !== down) return;
+        this.giveUpStt(down);
+    }
+
+    private maybeApologize(down: SttDown): void {
+        if (this.ending || this.sttDown !== down || down.apologized) return;
+        if (this.call.clock.now() - down.since < this.cfg.sttRecovery.apologyAfterMs) return;
+        // The caller is hearing a reply: tell them after it.
+        if (this.isReplyInProgress()) return;
+        down.apologized = true;
+        if (down.timer !== null) clearInterval(down.timer);
+        down.timer = null;
+        this.sayNotice(this.cfg.sttRecovery.apology);
+    }
+
+    private onSttRecovered(down: SttDown, stt: SttStream): void {
+        if (down.timer !== null) clearInterval(down.timer);
+        down.timer = null;
+        this.sttDown = null;
+        this.stt = stt;
+        void this.listen(stt);
+        this.recordSttRecovery(down, 'recovered');
+        this.call.log.info({ attempts: down.attempts, downMs: Math.round(this.call.clock.now() - down.since) }, 'transcription recovered');
+        const cfg = this.cfg.sttRecovery;
+        const text = down.apologized ? cfg.resumed : down.turnLost ? cfg.repeat : null;
+        if (text === null) return;
+        const turn = this.turn;
+        // Not if the caller has already started again.
+        this.sayWhenQuiet(text, () => this.turn === turn && !this.isCallerTalking() && this.stt === stt);
+    }
+
+    private giveUpStt(down: SttDown): void {
+        if (down.timer !== null) clearInterval(down.timer);
+        this.recordSttRecovery(down, 'gave_up');
+        this.call.recorder.record({
+            type: 'call_error', ts: this.call.clock.now(), side: 'agent', callId: this.call.callId,
+            stage: 'session', code: 'stt_failed', message: `transcription not back after ${down.attempts} attempts`, fatal: true,
+        });
+        this.call.log.error({ attempts: down.attempts }, 'transcription not recovered: hanging up');
+        this.sayWhenQuiet(this.cfg.sttRecovery.goodbye, () => true, (reply) => this.hangupAfterReply(reply, 'stt_failed'));
+        // If the goodbye cannot be played either, the call ends anyway.
+        down.timer = setTimeout(() => this.fatal?.('stt_failed'), 30_000);
+    }
+
+    private recordSttRecovery(down: SttDown, outcome: SttRecoveryEvent['outcome']): void {
+        const event: SttRecoveryEvent = {
+            type: 'stt_recovery',
+            ts: this.call.clock.now(),
+            callId: this.call.callId,
+            outcome,
+            attempts: down.attempts,
+            downMs: round2(this.call.clock.now() - down.since),
+            apologized: down.apologized,
+            turnLost: down.turnLost,
+        };
+        this.call.recorder.record(event);
+    }
+
+    /** A fixed sentence of the agent, kept in the history so that the caller's answer has its context. */
+    private sayNotice(text: string): Reply {
+        const reply = this.startReply(null, text, false, false);
+        // Never as the first message: a conversation must not open with the assistant.
+        if (this.history.length > 0) {
+            this.history.push({ role: 'assistant', content: text });
+            this.trimHistory();
+        }
+        return reply;
+    }
+
+    /** Says `text` once no reply is being generated or played, if `wanted` still holds then. */
+    private sayWhenQuiet(text: string, wanted: () => boolean, after?: (reply: Reply) => void): void {
+        const tick = (): void => {
+            if (this.ending || !wanted()) return;
+            if (this.isReplyInProgress()) {
+                setTimeout(tick, HANGUP_CHECK_MS);
+                return;
+            }
+            const reply = this.sayNotice(text);
+            after?.(reply);
+        };
+        tick();
+    }
+
+    private isReplyInProgress(): boolean {
+        const active = this.active;
+        return active !== null && !active.cancelled && !this.isReplyFinished(active);
+    }
+
+    /** A caller turn is open, being confirmed, or holding the agent's reply. */
+    private isCallerTalking(): boolean {
+        return this.callerTurnOpen || this.userText.trim() !== '' || this.hold !== null || this.settleTimer !== null || this.speculative !== null;
     }
 
     private onTurnStart(): void {
@@ -455,6 +671,8 @@ class CascadeCall {
             return;
         }
         this.call.log.debug({ text: maskText(text) }, 'caller turn');
+        this.lastTurnFarewell = isFarewell(text, this.cfg.endCall.farewells);
+        this.keepCallOpen();
         const spec = this.speculative;
         this.speculative = null;
         let reply: Reply;
@@ -508,6 +726,7 @@ class CascadeCall {
             specTts: false,
             heldAudio: [],
             flushed: false,
+            speech: this.cfg.tts.spokenNumbers ? new SpeakableText() : null,
             metrics: {
                 startedOn: speculative ? 'eager_end' : 'end',
                 eagerEndAt: null,
@@ -597,14 +816,14 @@ class CascadeCall {
             if (signal.aborted) return;
             const filler = this.cfg.fakeTool.fillerText;
             if (filler !== undefined) this.emitText(reply, `${filler} `);
-            let hangup = false;
+            let hangup: ChatMessage | null = null;
             for (const call of calls) {
                 // Ministral 14B sometimes names it "termina_chiamata{}" (7 of 104 end-call calls in the E2 and F2 bench runs):
                 // compare the name without what follows the identifier.
                 if (this.cfg.endCall.enabled && toolName(call.name) === this.cfg.endCall.name) {
                     // No further round: the model would only say goodbye again.
-                    hangup = true;
-                    reply.messages.push({ role: 'tool', content: '{"esito":"chiamata chiusa"}', toolCallId: call.id, name: call.name });
+                    hangup = { role: 'tool', content: '{"esito":"chiamata chiusa"}', toolCallId: call.id, name: call.name };
+                    reply.messages.push(hangup);
                     continue;
                 }
                 const started = this.call.clock.now();
@@ -614,9 +833,10 @@ class CascadeCall {
                 if (signal.aborted) return;
                 reply.messages.push({ role: 'tool', content: result, toolCallId: call.id, name: call.name });
             }
-            if (hangup) {
+            if (hangup !== null) {
                 if (reply.agentText.trim() === '') this.emitText(reply, this.cfg.endCall.goodbye);
-                this.hangupAfterReply(reply, 'agent_hangup');
+                const farewell = isFarewell(reply.userText ?? '', this.cfg.endCall.farewells);
+                this.hangupAfterReply(reply, 'agent_hangup', farewell, hangup);
                 break;
             }
         }
@@ -716,14 +936,22 @@ class CascadeCall {
         reply.ttsStarted = false;
         reply.ttsDone = false;
         reply.flushed = false;
+        if (reply.speech !== null) reply.speech = new SpeakableText();
         reply.metrics.ttsStartAt = null;
         reply.metrics.ttsFirstAudioAt = null;
     }
 
-    private async speak(reply: Reply, text: string): Promise<void> {
+    private async speak(reply: Reply, written: string): Promise<void> {
         if (reply.cancelled) return;
+        // Converted before any await: the pieces must go through in the order they were written.
+        const text = reply.speech === null ? written : reply.speech.push(written);
+        if (text === '') return;
         const tts = await this.ttsReady;
         if (tts === null || reply.cancelled || tts !== this.tts) return;
+        await this.sendSpeech(reply, tts, text);
+    }
+
+    private async sendSpeech(reply: Reply, tts: TtsStream, text: string): Promise<void> {
         if (!reply.ttsStarted) {
             reply.ttsStarted = true;
             reply.metrics.ttsStartAt = this.call.clock.now();
@@ -761,8 +989,12 @@ class CascadeCall {
     }
 
     private async flushSpeech(reply: Reply): Promise<void> {
+        // A number held at the end of the text ("alle 13.") is spoken now.
+        const tail = reply.speech === null ? '' : reply.speech.end();
         const tts = await this.ttsReady;
         if (tts === null || reply.cancelled || tts !== this.tts) return;
+        if (tail !== '') await this.sendSpeech(reply, tts, tail);
+        if (reply.cancelled || tts !== this.tts) return;
         try {
             await tts.flush();
         } catch (err) {
@@ -1005,6 +1237,11 @@ class CascadeCall {
     private checkIdle(): void {
         if (this.ending || this.hangupTimer !== null) return;
         const now = this.call.clock.now();
+        // The caller cannot be heard while the transcription reconnects: their silence means nothing.
+        if (this.sttDown !== null) {
+            this.lastActivityAt = now;
+            return;
+        }
         const active = this.active;
         const busy = (active !== null && !active.cancelled && !this.isReplyFinished(active))
             || this.hold !== null || this.settleTimer !== null || this.speculative !== null || this.userText !== '';
@@ -1014,40 +1251,90 @@ class CascadeCall {
         }
         const { idle } = this.cfg;
         const silentMs = now - this.lastActivityAt;
+        const farewellSilence = this.cfg.endCall.farewellSilenceMs;
+        if (this.lastTurnFarewell && farewellSilence > 0 && silentMs >= farewellSilence) {
+            // The caller said goodbye, the agent answered, nobody speaks: the model forgot to hang up.
+            this.recordEndCall({ reason: 'farewell_silence', farewell: true, waitMs: farewellSilence }, 'hung_up');
+            this.call.log.info({ reason: 'farewell_silence' }, 'agent hangs up');
+            this.endCall?.('farewell_silence');
+            return;
+        }
         if (!this.idleAsked && silentMs >= idle.promptAfterMs) {
             this.idleAsked = true;
             this.lastActivityAt = now;
-            this.startReply(null, idle.prompt, false, false);
-            // So that a "sì" after the question has its context (never as the first message).
-            if (this.history.length > 0) {
-                this.history.push({ role: 'assistant', content: idle.prompt });
-                this.trimHistory();
-            }
+            // In the history, so that a "sì" after the question has its context.
+            this.sayNotice(idle.prompt);
         } else if (this.idleAsked && silentMs >= idle.hangupAfterMs) {
             const reply = this.startReply(null, idle.goodbye, false, false);
             this.hangupAfterReply(reply, 'idle_hangup');
         }
     }
 
-    /** Hangs up once `reply` has been played; a barge-in that cancels it keeps the call open. */
-    private hangupAfterReply(reply: Reply, reason: string): void {
+    /**
+     * Hangs up once `reply` has been played and `waitMs` more have passed. A barge-in that cancels
+     * the reply, or a caller turn confirmed meanwhile, keeps the call open (keepCallOpen). A caller
+     * still talking when the wait ends is waited for, up to endCall.maxTalkWaitMs.
+     * `farewell` false (the model hung up on "grazie"): the wait is endCall.unconfirmedWaitMs.
+     */
+    private hangupAfterReply(reply: Reply, reason: string, farewell: boolean | null = null, toolMessage: ChatMessage | null = null): void {
+        const end = this.cfg.endCall;
+        const waitMs = farewell === false ? Math.max(end.afterSpeechMs, end.unconfirmedWaitMs) : end.afterSpeechMs;
+        const pending: PendingHangup = { reply, reason, farewell, waitMs, toolMessage };
         reply.hangupAfter = reason;
+        this.pendingHangup = pending;
+        const live = (): boolean => !this.ending && !reply.cancelled && this.pendingHangup === pending;
         const check = (): void => {
             this.hangupTimer = null;
-            if (this.ending || reply.cancelled) return;
+            if (!live()) return;
             if (!this.isReplyFinished(reply)) {
                 this.hangupTimer = setTimeout(check, HANGUP_CHECK_MS);
                 return;
             }
-            this.hangupTimer = setTimeout(() => {
+            const playedAt = this.call.clock.now();
+            const drop = (): void => {
                 this.hangupTimer = null;
-                if (this.ending || reply.cancelled) return;
-                this.call.log.info({ reason }, 'agent hangs up');
+                if (!live()) return;
+                if (this.isCallerTalking() && this.call.clock.now() - playedAt < waitMs + end.maxTalkWaitMs) {
+                    this.hangupTimer = setTimeout(drop, HANGUP_CHECK_MS);
+                    return;
+                }
+                this.pendingHangup = null;
+                this.recordEndCall(pending, 'hung_up');
+                this.call.log.info({ reason, farewell }, 'agent hangs up');
                 this.endCall?.(reason);
-            }, this.cfg.endCall.afterSpeechMs);
+            };
+            this.hangupTimer = setTimeout(drop, waitMs);
         };
         if (this.hangupTimer !== null) clearTimeout(this.hangupTimer);
         this.hangupTimer = setTimeout(check, HANGUP_CHECK_MS);
+    }
+
+    /** A caller turn after a goodbye: no hang-up, and the model is told the call goes on. */
+    private keepCallOpen(): void {
+        const pending = this.pendingHangup;
+        if (pending === null) return;
+        this.pendingHangup = null;
+        if (this.hangupTimer !== null) {
+            clearTimeout(this.hangupTimer);
+            this.hangupTimer = null;
+        }
+        pending.reply.hangupAfter = null;
+        if (pending.toolMessage !== null) pending.toolMessage.content = KEPT_OPEN_RESULT;
+        this.recordEndCall(pending, 'kept_open');
+        this.call.log.info({ reason: pending.reason, farewell: pending.farewell }, 'caller went on after the goodbye: call kept open');
+    }
+
+    private recordEndCall(pending: Pick<PendingHangup, 'reason' | 'farewell' | 'waitMs'>, outcome: CascadeEndCallEvent['outcome']): void {
+        const event: CascadeEndCallEvent = {
+            type: 'cascade_end_call',
+            ts: this.call.clock.now(),
+            callId: this.call.callId,
+            reason: pending.reason,
+            farewell: pending.farewell,
+            waitMs: pending.waitMs,
+            outcome,
+        };
+        this.call.recorder.record(event);
     }
 
     /** Transcription events without their text: kind and length only. */
@@ -1142,6 +1429,7 @@ class CascadeCall {
         if (this.settleTimer !== null) clearTimeout(this.settleTimer);
         if (this.idleTimer !== null) clearInterval(this.idleTimer);
         if (this.hangupTimer !== null) clearTimeout(this.hangupTimer);
+        if (this.sttDown?.timer != null) clearTimeout(this.sttDown.timer);
         this.endHold('call_ended', countWords(this.userText));
         for (const reply of [this.active, this.speculative]) {
             if (reply !== null && !reply.cancelled) {
@@ -1237,4 +1525,21 @@ function abortPromise(signal: AbortSignal): Promise<void> {
         if (signal.aborted) resolve();
         else signal.addEventListener('abort', () => resolve(), { once: true });
     });
+}
+
+/** Opens a connection, giving up after `ms`; one that opens later is closed. */
+async function connectWithin<T extends { close(): Promise<void> }>(connect: () => Promise<T>, ms: number): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const pending = connect();
+    const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`connection not open after ${ms} ms`)), ms);
+    });
+    try {
+        return await Promise.race([pending, timeout]);
+    } catch (err) {
+        pending.then((c) => void c.close().catch(() => undefined), () => undefined);
+        throw err;
+    } finally {
+        if (timer !== null) clearTimeout(timer);
+    }
 }

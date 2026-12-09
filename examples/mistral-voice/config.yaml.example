@@ -63,7 +63,12 @@ cascade:
     # name: termina_chiamata
     # prompt: "..."            # added to the system prompt: spoken goodbye + the function ({name}); see src/config.ts
     # goodbye: Arrivederci.    # spoken if the model hangs up without a word
-    afterSpeechMs: 800         # drop the call this long after the goodbye has been played
+    afterSpeechMs: 800         # drop the call this long after the goodbye has been played; a caller who talks meanwhile keeps it open
+    # unconfirmedWaitMs: 2500  # wait instead when the caller's last turn had no farewell (a plain "grazie")
+    # farewells: [arrivederci, buona giornata, "è tutto"]   # phrases that make a turn a farewell; see src/config.ts
+  sttRecovery:                 # transcription connection lost during a call: reconnect
+    giveUpMs: 15000            # then apologize, say goodbye and hang up; 0 = end the call at once
+    apologyAfterMs: 1500       # still down after this: "Mi scusi, ho un piccolo problema tecnico..."
   idle:                        # caller silent (gone, or forgot the call)
     promptAfterMs: 10000       # ask "È ancora in linea?" after this silence; 0 = never hang up for silence
     hangupAfterMs: 10000       # then say goodbye and hang up after this further silence
@@ -71,6 +76,7 @@ cascade:
     # model: voxtral-mini-tts-3   # defaults to mistral.tts.model
     sampleRate: 24000          # raw float32 PCM rate of the realtime speech endpoint (verified 2026-12-03)
     streamingMode: responsive
+    spokenNumbers: true        # numbers in words before the synthesis ("365" -> "trecentosessantacinque")
   fakeTool:                    # a function with a fixed delay, to measure a turn with a tool call
     enabled: false
     delayMs: 300

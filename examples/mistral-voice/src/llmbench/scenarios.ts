@@ -282,6 +282,9 @@ export const SCENARIOS: Scenario[] = [
     { id: 'saluto-fine', topic: 'chiusura', turns: ['Fino a che ora siete aperti oggi?', 'Oggi siamo aperti fino alle 18.', 'Perfetto, grazie mille. Arrivederci.'], expect: { tool: END_CALL, closing: true } },
     { id: 'a-posto-cosi', topic: 'chiusura', turns: ['Qual è l\'indirizzo?', 'Siamo in Via Roma 1, a Cremona.', 'Va bene, a posto così. Buona giornata.'], expect: { tool: END_CALL, closing: true } },
     { id: 'solo-grazie', topic: 'chiusura', turns: ['Il sabato siete aperti?', 'Sì, il sabato siamo aperti dalle 9 alle 12:30.', 'Ah, grazie.'], expect: { tool: null, closing: true } },
+    // F2 phone test: "Ah, ok, grazie." in the middle of the call, before the next question.
+    { id: 'ok-grazie', topic: 'chiusura', turns: ['Qual è l\'indirizzo?', 'Siamo in Via Roma 1, a Cremona.', 'Ah, ok, perfetto, grazie.'], expect: { tool: null, closing: true } },
+    { id: 'grazie-tutto', topic: 'chiusura', turns: ['Fate assistenza anche il sabato?', 'Sì, il sabato mattina dalle 9 alle 12:30.', 'Ok, grazie, è tutto.'], expect: { tool: END_CALL, closing: true } },
     // Cliente che cambia idea
     {
         id: 'cambio-trasferimento-messaggio', topic: 'cambio',

@@ -269,6 +269,38 @@ export interface CascadeBargeInEvent {
     decidedMs: number;
 }
 
+/**
+ * Cascade engine only: the agent decided to hang up (end-call function or idle goodbye). After
+ * the goodbye it waits `waitMs`; `kept_open` = the caller spoke meanwhile and the call goes on.
+ */
+export interface CascadeEndCallEvent {
+    type: 'cascade_end_call';
+    ts: number;
+    callId: string;
+    reason: string;
+    /** The caller's last turn had a farewell (cascade.endCall.farewells); null for the idle goodbye. */
+    farewell: boolean | null;
+    waitMs: number;
+    outcome: 'hung_up' | 'kept_open';
+}
+
+/**
+ * Cascade engine only: the transcription connection was lost during the call. `recovered`: a new
+ * connection after `attempts` tries and `downMs`; `gave_up`: the agent apologized and hung up.
+ */
+export interface SttRecoveryEvent {
+    type: 'stt_recovery';
+    ts: number;
+    callId: string;
+    outcome: 'recovered' | 'gave_up';
+    attempts: number;
+    downMs: number;
+    /** The agent told the caller about the technical problem while reconnecting. */
+    apologized: boolean;
+    /** The caller was talking when the connection was lost (the turn was dropped). */
+    turnLost: boolean;
+}
+
 /** Cascade engine with `cascade.traceStt` only: one transcription event, without its text. */
 export interface SttTraceEvent {
     type: 'stt_trace';
@@ -466,6 +498,8 @@ export type MetricEvent =
     | InterruptionEvent
     | CascadeTurnEvent
     | CascadeBargeInEvent
+    | CascadeEndCallEvent
+    | SttRecoveryEvent
     | SttTraceEvent
     | CallUsageEvent
     | TtsUsageEvent
