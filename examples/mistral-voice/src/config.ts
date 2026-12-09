@@ -115,7 +115,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): PocConfig {
     return parseConfig(load(text));
 }
 
-export type SecretName = 'MISTRAL_API_KEY' | 'TCX_AGENT_APP_SECRET' | 'TCX_BOT_APP_SECRET';
+export type SecretName = 'MISTRAL_API_KEY' | 'TCX_AGENT_APP_SECRET' | 'TCX_BOT_APP_SECRET' | 'TCX_XAPI_APP_SECRET';
 
 export function requireSecret(name: SecretName, env: NodeJS.ProcessEnv = process.env): string {
     const value = env[name];

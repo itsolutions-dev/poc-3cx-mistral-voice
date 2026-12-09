@@ -13,7 +13,8 @@ export type PocErrorCode =
     | 'audio_error'
     | 'scenario_timeout'
     | 'call_setup_failed'
-    | 'capacity_exceeded';
+    | 'capacity_exceeded'
+    | 'xapi_error';
 
 export class PocError extends Error {
     readonly code: PocErrorCode;

@@ -15,7 +15,8 @@
     "loadtest": "tsx src/loadtest/cli.ts",
     "probe": "tsx src/probe/cli.ts",
     "bench": "tsx src/bench/cli.ts",
-    "report": "tsx src/report/cli.ts"
+    "report": "tsx src/report/cli.ts",
+    "xapi-check": "tsx src/xapi/cli.ts"
   },
   "dependencies": {
     "@3cx/call-control-sdk": "^0.1.10",

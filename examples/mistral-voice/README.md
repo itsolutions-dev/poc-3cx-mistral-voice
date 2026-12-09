@@ -140,6 +140,37 @@ yarn report
 If the agent and the bot run on different hosts, copy both `results/` directories into one before
 `yarn report`, and keep the clocks NTP-synchronised (runs are matched by time window).
 
+## XAPI check (queue availability)
+
+`transfer_to_destination` must not transfer to a queue with no connected agents. The candidate source
+is the 3CX XAPI (configuration API, OData v4). `yarn xapi-check` verifies, read-only (only
+`POST /connect/token` and GET requests), whether that works on your PBX:
+
+1. token with scope `mcp xapi` (same request the Call Control SDK makes) and the scope actually granted;
+2. PBX version (`/xapi/v1/SystemStatus`, diagnostic only);
+3. `/xapi/v1/$metadata`: entity, field and enum names are discovered from the PBX, not assumed;
+4. queues with their agents (`$expand`, falling back to one request per queue);
+5. queue login state and device registration of those agents (`$filter`, falling back to all users);
+6. verdict per queue: **available** if at least one agent is logged in to queues with a registered
+   device, **unavailable** if none is, **unknown** if data is missing (the tool must treat it as unavailable);
+7. latency of steps 4 + 5 repeated N times (what the tool would pay on a cache miss).
+
+```bash
+# Uses the agent's Call Control app: tests whether that client also has XAPI access
+yarn xapi-check
+```
+
+```bash
+# Dedicated XAPI client (3CX Admin > Integrations > API); secret from the environment
+export TCX_XAPI_APP_SECRET=...
+yarn xapi-check --client-id <client-id> --queue 800 --repeat 20
+```
+
+Output: console summary plus `results/xapi-check-<timestamp>.md` and `.json`. They contain extension
+numbers, queue names, schema field names and timings; no user names, no secrets, no PBX host name, and
+phone numbers in queue fallback settings are masked. Exit code 1 if any step failed.
+A 403 means the client has no "3CX Configuration API Access" (or a role that cannot read queues and users).
+
 ## Files
 
 | Path | Role |
@@ -154,6 +185,7 @@ If the agent and the bot run on different hosts, copy both `results/` directorie
 | `src/loadtest/*` | Synthetic caller: outbound calls, scenarios, WAV prompts |
 | `src/probe/*` | Availability probe |
 | `src/bench/*` | Offline benchmark of the audio path |
+| `src/xapi/*` | Read-only XAPI check of queue agent availability |
 | `src/report/*` | JSONL → `docs/poc-results.md` |
 | `src/metrics/*` | Events, JSONL recorder, process sampler, statistics |
 
