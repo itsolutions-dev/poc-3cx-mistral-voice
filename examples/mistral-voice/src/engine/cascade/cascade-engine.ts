@@ -599,7 +599,7 @@ class CascadeCall {
             if (filler !== undefined) this.emitText(reply, `${filler} `);
             let hangup = false;
             for (const call of calls) {
-                // Ministral 14B sometimes names it "termina_chiamata{}" (3 of 76 end-call calls in E2 and F2):
+                // Ministral 14B sometimes names it "termina_chiamata{}" (7 of 104 end-call calls in the E2 and F2 bench runs):
                 // compare the name without what follows the identifier.
                 if (this.cfg.endCall.enabled && toolName(call.name) === this.cfg.endCall.name) {
                     // No further round: the model would only say goodbye again.

@@ -53,9 +53,15 @@ cascade:
     maxTokens: 300
     # limits: "..."            # appended to the system prompt: no transfer, no other voice or name (see src/config.ts)
     # timeZone: Europe/Rome    # current date and time written in the system prompt at each request
+    # openingHours:            # optional: the prompt also says whether the branch is open now and when it reopens
+    #   weekly:                # mon..sun, "HH:MM-HH:MM" ranges; a missing day is closed
+    #     mon: ["09:00-13:00", "14:30-18:00"]
+    #     sat: ["09:00-12:30"]
+    #   closedDates: ["2026-12-25", "2026-12-26"]   # holidays and closures, YYYY-MM-DD
   endCall:                     # function the model calls to hang up after the goodbye
     enabled: true
     # name: termina_chiamata
+    # prompt: "..."            # added to the system prompt: spoken goodbye + the function ({name}); see src/config.ts
     # goodbye: Arrivederci.    # spoken if the model hangs up without a word
     afterSpeechMs: 800         # drop the call this long after the goodbye has been played
   idle:                        # caller silent (gone, or forgot the call)
