@@ -210,6 +210,18 @@ Commit `7cdb2c0`. Build, lint e 218 test superati.
 - **`cascade.stt.contextBias`:** elenco di parole che la trascrizione deve preferire, mandato con la sessione prima del primo audio. La trascrizione realtime Voxtral 3 lo accetta; la lista deve restare corta, perché le voci occupano il contesto del modello insieme all'audio e una lista troppo lunga fa fallire la sessione (guida di migrazione di Mistral). Vuoto per default. Nei `config.yaml` e `config-f2.yaml` di prova (PC e server) 20 voci: tecnico, tecnici, assistenza tecnica, IT Solutions, centralino, centralini, VoIP, 3CX, firewall, Fortinet, Microsoft 365, Windows, server, rete, backup, cloud, sicurezza informatica, stampanti, preventivo, intervento. L'errore «medico» è capitato una volta: per decisione dell'utente non si ritesta al telefono.
 - **Prima persona plurale nello stile:** «Parla dell'azienda in prima persona plurale («facciamo», «siamo», «offriamo»), anche quando il cliente le dà del voi («fate», «siete»).».
 
+**Verifica con le API (approvata dall'utente, circa $0,005) [M]:** una sessione di trascrizione con le 20 voci di `contextBias` e 3 s di audio si apre e chiude con `done`, senza errori. Small con il nuovo stile, 10 volte «Fate orario continuato o chiudete a pranzo?»: 10 risposte su 10 in prima persona plurale («facciamo», «siamo», «chiudiamo»), nessuna con «fate».
+
+## Orari, festività e marchi (decisi dall'utente il 9 dicembre)
+
+Commit `757e43f`. Build, lint e 225 test superati.
+
+- **Orari di IT Solutions nel `config.yaml` di prova (PC e server):** da lunedì a venerdì dalle 9 alle 13 e dalle 14 alle 18, `subject: la sede`. L'utente ha scritto «lunedì e venerdì»: letto come «da lunedì a venerdì», da confermare.
+- **Festività (`openingHours.holidays: it`):** le feste nazionali italiane sono chiuse senza scriverle: Capodanno, Epifania, Pasqua e Lunedì dell'Angelo (calcolati per ogni anno), 25 aprile, 1 maggio, 2 giugno, Ferragosto, Ognissanti, Immacolata, Natale, Santo Stefano e, dal 2026, San Francesco (4 ottobre). Il prompt dice il motivo: «Oggi la sede è chiusa per la festività: Immacolata Concezione.» Il patrono locale va fra le chiusure.
+- **Chiusure decise dall'azienda (`openingHours.closures`):** un giorno o un periodo, una volta sola («2026-12-24») o ogni anno («08-10» – «08-21»), con il motivo detto al cliente («per ferie»). Nel `config.yaml` sono solo un esempio commentato: le date vere le decide l'azienda.
+- **Nel prompt, oltre allo stato di adesso:** l'orario della settimana («da lunedì a venerdì dalle 9:00 alle 13:00 e dalle 14:00 alle 18:00, chiusa dalle 13:00 alle 14:00; sabato e domenica chiusa. Chiusa nelle festività nazionali.») e le chiusure dei prossimi 14 giorni nei giorni che sarebbero aperti («giovedì 24 dicembre (per chiusura aziendale), venerdì 25 dicembre (per la festività: Natale)…»).
+- **Marchi e prodotti per categoria (`cascade.llm.catalog`):** il prompt elenca le categorie con i loro marchi e chiede di nominare solo quelli; se il cliente chiede un marchio che non c'è, l'agente dice che non lo trattiamo e propone quello della stessa categoria; se chiede di un marchio dell'elenco, parla solo di quello. Nel `config.yaml` un elenco plausibile, da confermare: firewall Fortinet; antivirus ESET, Bitdefender; centralini 3CX; telefoni Yealink, Snom; Microsoft 365; Windows, Windows Server; computer e server Dell, HP; reti Ubiquiti; backup Veeam, Synology; stampanti Kyocera, Brother.
+
 ## Passo 3. Regole del prompt
 
 ### Nel motore (`cascade-engine.ts`, valgono per tutte le configurazioni del ramo)
